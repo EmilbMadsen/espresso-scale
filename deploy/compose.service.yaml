@@ -1,0 +1,34 @@
+# To merge into mcp-hosting/compose.yaml when the scale has arrived (not deployed yet).
+# Reuses the lamarzocco_credentials secret for matching shots with the machine.
+#
+# Server layout additions (/srv/mcp):
+#   src/espresso-scale                  git checkout of this repo
+#   secrets/scale_ingest_token          owner 10001, mode 0400 (same value as API_INGEST_TOKEN
+#                                       in firmware/include/config.h)
+# Cloudflare Tunnel: public hostname scale.<DOMAIN> -> HTTP scale:8000
+
+services:
+  scale:
+    <<: *hardening
+    build: ./src/espresso-scale/server
+    image: espresso-scale-server:local
+    environment:
+      ESPRESSO_SCALE_PUBLIC_URL: https://scale.${DOMAIN:?set DOMAIN in .env}
+      ESPRESSO_SCALE_CLIENT_IP_HEADER: CF-Connecting-IP
+      ESPRESSO_SCALE_TZ: Europe/Copenhagen
+    secrets:
+      - source: scale_ingest_token
+        target: scale_ingest_token
+      - source: lamarzocco_credentials
+        target: lamarzocco_credentials
+    volumes:
+      - scale-state:/data
+
+  # cloudflared: add `scale` to depends_on
+
+secrets:
+  scale_ingest_token:
+    file: ./secrets/scale_ingest_token
+
+volumes:
+  scale-state:

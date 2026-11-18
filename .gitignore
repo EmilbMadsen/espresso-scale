@@ -1,0 +1,9 @@
+firmware/.pio/
+firmware/include/config.h
+server/.venv/
+server/data/
+__pycache__/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
