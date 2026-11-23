@@ -64,6 +64,15 @@ static void testParser() {
   bookoo::buildCommand(bookoo::kCmdTare, 0, 0, cmd);
   const uint8_t tare[6] = {0x03, 0x0A, 0x01, 0x00, 0x00, 0x08};  // printed in the docs
   for (int i = 0; i < 6; ++i) CHECK(cmd[i] == tare[i]);
+
+  // A real notification from a Themis Mini (BOOKOO_SC), captured with nRF Connect.
+  const uint8_t real[20] = {0x03, 0x0B, 0x00, 0x00, 0x00, 0x01, 0x2B, 0x00, 0x00, 0x00,
+                            0x2D, 0x00, 0x69, 0x3C, 0x00, 0x96, 0x01, 0x00, 0x00, 0xCD};
+  CHECK(bookoo::parseWeight(real, 20, r) == bookoo::ParseResult::Ok);
+  CHECK(r.timer_ms == 0);
+  CHECK_NEAR(r.weight_g, 0.0f, 0.001f);
+  CHECK_NEAR(r.flow_gps, -1.05f, 0.001f);
+  CHECK(r.battery_pct == 60);
 }
 
 // Feeds a weight(t) function at 10 Hz with a little deterministic noise; returns events seen.
