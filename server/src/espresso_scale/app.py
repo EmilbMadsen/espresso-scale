@@ -1,6 +1,7 @@
 """The HTTP app: an MCP server behind mcp-owner-auth, plus the scale bridge's upload endpoint.
 
 POST /api/shots   the AtomS3 bridge uploads a shot (static ingest token; the device can't do OAuth)
+/app              the phone web app, behind Cloudflare Access (see web.py); off unless configured
 everything else   mcp-owner-auth: /mcp (OAuth), /authorize, /token, /login, /healthz, ...
 
 Commands: ``espresso-scale-server serve`` and ``espresso-scale-server auth <action>``.
@@ -33,6 +34,7 @@ from .db import Database
 from .ingest import MAX_BODY_BYTES, ShotUpload, store_upload
 from .matching import LaMarzoccoFetcher, MachineFetcher, run_matching
 from .tools import build_server
+from .web import AccessVerifier, CloudflareAccess, LocalDevNoAuth, web_routes
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -61,6 +63,23 @@ def read_ingest_token() -> str:
     return value
 
 
+def web_access() -> AccessVerifier | None:
+    """Cloudflare Access settings for the web app; both or neither must be set."""
+    team = os.environ.get(f"{ENV_PREFIX}_ACCESS_TEAM_DOMAIN", "").strip()
+    aud = os.environ.get(f"{ENV_PREFIX}_ACCESS_AUD", "").strip()
+    if not team and not aud:
+        return None
+    if not team or not aud:
+        raise ConfigError(
+            f"Set both {ENV_PREFIX}_ACCESS_TEAM_DOMAIN and {ENV_PREFIX}_ACCESS_AUD, or neither "
+            "(then the web app at /app is off)."
+        )
+    try:
+        return CloudflareAccess(team, aud)
+    except ValueError as err:
+        raise ConfigError(str(err)) from err
+
+
 def auth_config(directory: Path) -> OwnerAuthConfig:
     return OwnerAuthConfig.from_env(
         ENV_PREFIX,
@@ -79,6 +98,7 @@ class Settings:
     ingest_token: str
     auth: OwnerAuthConfig
     tz: ZoneInfo = field(default_factory=lambda: ZoneInfo("Europe/Copenhagen"))
+    web: AccessVerifier | None = None  # None: no web app
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -88,6 +108,7 @@ class Settings:
             ingest_token=read_ingest_token(),
             auth=auth_config(directory),
             tz=ZoneInfo(os.environ.get(f"{ENV_PREFIX}_TZ", "Europe/Copenhagen")),
+            web=web_access(),
         )
 
 
@@ -159,13 +180,14 @@ def create_app(settings: Settings, fetch_machine_shots: MachineFetcher | None = 
                 await fetcher.close()
             db.close()
 
-    return Starlette(
-        routes=[Route("/api/shots", ingest, methods=["POST"]), Mount("/", app=mcp_app)],
-        lifespan=lifespan,
-    )
+    routes: list[Route | Mount] = [Route("/api/shots", ingest, methods=["POST"])]
+    if settings.web is not None:
+        routes += web_routes(db, settings.tz, match_now, settings.web, settings.auth.public_url)
+    routes.append(Mount("/", app=mcp_app))
+    return Starlette(routes=routes, lifespan=lifespan)
 
 
-def _serve(host: str, port: int) -> int:
+def _serve(host: str, port: int, web_dev: bool = False) -> int:
     import uvicorn
 
     logging.basicConfig(
@@ -175,6 +197,10 @@ def _serve(host: str, port: int) -> int:
     )
     try:
         settings = Settings.from_env()
+        if web_dev:
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                raise ConfigError("--web-dev turns off sign-in, so it only runs on 127.0.0.1.")
+            settings.web = LocalDevNoAuth()
         app = create_app(settings)
     except (ConfigError, OSError, ValueError) as err:
         print(f"Cannot start: {err}", file=sys.stderr)
@@ -200,6 +226,11 @@ def main(argv: list[str] | None = None) -> None:
     serve = commands.add_parser("serve", help="serve MCP (OAuth) and the scale upload endpoint")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument(
+        "--web-dev",
+        action="store_true",
+        help="serve /app without sign-in, for local development (loopback only)",
+    )
     auth_cli.add_parser(commands)
     args = parser.parse_args(argv)
 
@@ -214,4 +245,4 @@ def main(argv: list[str] | None = None) -> None:
                 redirect_uris=args.redirect_uri,
             )
         )
-    sys.exit(_serve(args.host, args.port))
+    sys.exit(_serve(args.host, args.port, args.web_dev))

@@ -7,14 +7,16 @@ La Marzocco machine's own record of the shot.
 BOOKOO Themis Mini ──BLE──▶ M5Stack AtomS3 Lite ──HTTPS──▶ scale.<DOMAIN>/api/shots
                                                             │  (Cloudflare Tunnel, VPS)
 La Marzocco cloud ◀── matches shots (lamarzocco-mcp) ───────┤
-claude.ai ◀──────────── MCP + OAuth (mcp-owner-auth) ───────┘  scale.<DOMAIN>/mcp
+claude.ai ◀──────────── MCP + OAuth (mcp-owner-auth) ───────┤  scale.<DOMAIN>/mcp
+phone browser ◀──────── web app (Cloudflare Access) ────────┘  scale.<DOMAIN>/app
 ```
 
 - [`firmware/`](firmware): PlatformIO project for the AtomS3 Lite. Finds the scale, detects
   shots in the weight stream, queues them on flash and uploads them.
 - [`server/`](server): MCP server (`list_shots`, `get_shot`, `annotate_shot`, `match_shots`)
   behind the same single-user OAuth as the other MCP servers, plus the upload endpoint for the
-  bridge, which uses a static token because the device can't do OAuth.
+  bridge, which uses a static token because the device can't do OAuth. Also serves a web app
+  for the phone at `/app`.
 - [`deploy/compose.service.yaml`](deploy/compose.service.yaml): the service block for
   `mcp-hosting`.
 
@@ -101,8 +103,31 @@ Environment:
 | `ESPRESSO_SCALE_TZ` | Default `Europe/Copenhagen` |
 | `ESPRESSO_SCALE_CLIENT_IP_HEADER` | Client IP header, e.g. `CF-Connecting-IP` |
 
+| `ESPRESSO_SCALE_ACCESS_TEAM_DOMAIN` | Cloudflare Access team domain, e.g. `myteam.cloudflareaccess.com` |
+| `ESPRESSO_SCALE_ACCESS_AUD` | The Access application's audience (AUD) tag |
+
 The login is managed with `espresso-scale-server auth init | status | revoke-all | unlock |
 rotate-client`, the same as the other servers.
+
+### Web app
+
+`/app` is a page for the phone: recent shots with their curves, one shot in detail with its
+metrics and the matched machine shot, dose/bean/notes, and up to four curves on top of each
+other. It can be added to the home screen.
+
+It sits behind Cloudflare Access, and the server checks the Access JWT on every request too, so
+a gap in the Access setup doesn't expose the shots. Without both `ACCESS_` variables the web app
+is off. Writes also need a same-origin `Origin` header.
+
+To try it locally without Access (only binds to 127.0.0.1):
+
+```bash
+ESPRESSO_SCALE_PUBLIC_URL=http://127.0.0.1:8000 ESPRESSO_SCALE_INGEST_TOKEN=$(openssl rand -hex 16) \
+ESPRESSO_SCALE_AUTH_MODE=static_bearer ESPRESSO_SCALE_STATIC_BEARER_FILE=./bearer \
+  uv run espresso-scale-server serve --web-dev
+```
+
+(`./bearer` holds any 32+ character string.) Then open `http://127.0.0.1:8000/app/`.
 
 ## Deploying (later, when the hardware is here)
 
@@ -117,3 +142,8 @@ rotate-client`, the same as the other servers.
 5. Add the connector `https://scale.<DOMAIN>/mcp` in claude.ai.
 6. Make sure Cloudflare's Bot Fight Mode or WAF rules don't challenge `POST /api/shots`, since
    the ESP32 can't solve a challenge.
+7. For the web app: in Cloudflare Zero Trust, add a self-hosted Access application for
+   `scale.<DOMAIN>` with path `app`, and a policy that allows only your email. Put the team
+   domain and the application's AUD tag in `.env` as `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`, then
+   `docker compose up -d scale`. Don't let the Access application cover `/api/shots`, `/mcp` or
+   the OAuth paths.
