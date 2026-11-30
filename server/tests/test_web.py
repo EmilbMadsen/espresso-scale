@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -101,7 +102,10 @@ def test_page_and_static_files(web: TestClient) -> None:
     page = web.get("/app/", headers=auth())
     assert page.status_code == 200
     assert "script-src 'self'" in page.headers["content-security-policy"]
-    assert '<script src="app.js"' in page.text
+    # Every asset link carries a content hash, so phones fetch a new version after a deploy.
+    assert re.search(r'<script src="app\.js\?v=[0-9a-f]{10}"', page.text)
+    assert re.search(r'href="app\.css\?v=[0-9a-f]{10}"', page.text)
+    assert web.get("/app/app.js?v=0123456789", headers=auth()).status_code == 200
     for name in ("app.js", "app.css", "manifest.webmanifest", "icon.svg", "icon-180.png"):
         assert web.get(f"/app/{name}", headers=auth()).status_code == 200, name
     assert web.get("/app/secrets.txt", headers=auth()).status_code == 404

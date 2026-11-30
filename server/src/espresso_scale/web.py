@@ -14,6 +14,7 @@ POST  /app/api/match            match unmatched shots with the machine now
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 from collections.abc import Awaitable, Callable
 from importlib import resources
@@ -123,6 +124,19 @@ def _static(name: str) -> bytes:
     return resources.files("espresso_scale").joinpath("web", name).read_bytes()
 
 
+def _versioned_page() -> bytes:
+    """index.html with ?v=<content hash> on every asset it links.
+
+    Phones (iOS Safari, and above all a web app on the home screen) keep serving an old app.js
+    or app.css despite no-cache. A new URL after each change is the one thing they always fetch.
+    """
+    html = _static("index.html").decode()
+    for name in STATIC:
+        version = hashlib.sha256(_static(name)).hexdigest()[:10]
+        html = html.replace(f'"{name}"', f'"{name}?v={version}"')
+    return html.encode()
+
+
 def web_routes(
     db: Database,
     tz: ZoneInfo,
@@ -154,9 +168,11 @@ def web_routes(
 
         return wrapper
 
+    index = _versioned_page()
+
     async def page(_: Request) -> Response:
         return Response(
-            _static("index.html"),
+            index,
             media_type="text/html; charset=utf-8",
             headers={"Content-Security-Policy": CSP, "Cache-Control": "no-cache"},
         )
