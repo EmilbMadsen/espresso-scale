@@ -49,3 +49,10 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 python_version = "3.13"
 strict = true
 files = ["src", "tests"]
+
+[tool.uv.sources]
+# lamarzocco-mcp 0.1.0 on PyPI reads credentials only from a keyring, which a container doesn't
+# have, so matching failed with NoKeyringError. Use the commit the lamarzocco service runs, which
+# reads LAMARZOCCO_CREDENTIALS_FILE (a GitHub archive, since the image has no git). Go back to
+# PyPI once a release includes it.
+lamarzocco-mcp = { url = "https://github.com/EmilbMadsen/lamarzocco-mcp/archive/0f7b377f99b826b281aa1f5a36f813b484070aa1.tar.gz" }
