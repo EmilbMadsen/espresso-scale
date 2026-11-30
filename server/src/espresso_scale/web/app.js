@@ -324,10 +324,9 @@ function weekLine(shots) {
   const weekAgo = Date.now() - 7 * 864e5;
   const week = shots.filter((s) => new Date(s.started_at).getTime() >= weekAgo);
   if (!week.length) return el("p", { text: "Ingen shots de seneste 7 dage." });
-  const ok = week.filter((s) => (verdict(s) || {}).cls === "ok").length;
   return el("p", { class: "num" },
-    el("b", { text: `${week.length} shots` }), " denne uge · ",
-    el("b", { text: `${ok} i mål` }), " · median ",
+    el("b", { text: `${week.length} shots` }), " denne uge · median ",
+    el("b", { text: unit(median(week.map((s) => s.yield_g)), "g") }), " på ",
     el("b", { text: unit(median(week.map((s) => s.flow_duration_s)), "s", 0) }));
 }
 
