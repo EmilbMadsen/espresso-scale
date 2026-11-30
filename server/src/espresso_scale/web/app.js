@@ -1,16 +1,13 @@
 "use strict";
 // Shots: the phone view of the espresso scale. Plain DOM, no libraries.
-// Views by hash: "" list, "#shot-12" one shot, "#compare-3-7" curves on top of each other,
-// "#maal" the targets every shot is judged against.
+// Views by hash: "" list, "#shot-12" one shot, "#compare-3-7" curves on top of each other.
 
 const PAGE = 30;
 const MAX_COMPARE = 4;
 const SVG = "http://www.w3.org/2000/svg";
 const COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)"];
-const TARGETS_KEY = "shots.targets.v1";
-const DEFAULT_TARGETS = { ratio: 2.0, tmin: 25, tmax: 32 };
-// How far the ratio may drift from the target before a shot is "for meget"/"for lidt".
-const RATIO_SLACK = 0.25;
+// The list's curves share one time axis this long (or longer), so a fast shot looks fast.
+const SPARK_SECONDS = 38;
 
 const state = { shots: null, more: false, comparing: false, selected: new Set() };
 const $ = (id) => document.getElementById(id);
@@ -132,34 +129,6 @@ function showError(err) {
   render(el("p", { class: "error", text: err.message || String(err) }));
 }
 
-// ------------------------------------------------------------------ targets
-
-// Targets live on this device only: they are a preference, not shot data.
-function targets() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(TARGETS_KEY) || "null");
-    if (saved && saved.ratio > 0 && saved.tmin > 0 && saved.tmax > saved.tmin) return saved;
-  } catch { /* fall through to the defaults */ }
-  return { ...DEFAULT_TARGETS };
-}
-function saveTargets(t) {
-  localStorage.setItem(TARGETS_KEY, JSON.stringify(t));
-}
-const targetText = (t) => `1:${num(t.ratio, 1)} · ${num(t.tmin, 0)}–${num(t.tmax, 0)} s`;
-
-/** How a shot did against the targets: { cls: "ok" | "warn", text } or null when unknown. */
-function verdict(shot, t = targets()) {
-  const s = shot.flow_duration_s;
-  if (s == null) return null;
-  if (s < t.tmin) return { cls: "warn", text: "For hurtig" };
-  if (s > t.tmax) return { cls: "warn", text: "For langsom" };
-  if (shot.ratio != null) {
-    if (shot.ratio > t.ratio + RATIO_SLACK) return { cls: "warn", text: "For meget i koppen" };
-    if (shot.ratio < t.ratio - RATIO_SLACK) return { cls: "warn", text: "For lidt i koppen" };
-  }
-  return { cls: "ok", text: "I mål" };
-}
-
 // ------------------------------------------------------------------ chart
 
 function niceStep(max, ticks) {
@@ -172,17 +141,16 @@ function niceStep(max, ticks) {
 /**
  * series: [{ t: [s], w: [g], f: [g/s] | null, color, label }]
  * markers: [{ x, label, cls }]
- * band: { from, to } seconds shaded as the target window; targetYield: dashed line in grams.
  */
-function chart({ series, markers = [], flow = true, height = 230, band = null, targetYield = null, animate = false }) {
+function chart({ series, markers = [], flow = true, height = 230, animate = false }) {
   const W = 360, H = height, L = 34, R = flow ? 34 : 12, T = 26, B = 24;
   const single = series.length === 1;
   // Show at most 4 s of pre-roll, but always room for the pump-start marker.
   const dataStart = Math.max(-4, Math.min(...series.map((s) => s.t[0])));
   const xmin = Math.min(dataStart, ...markers.map((m) => m.x - 1));
-  const xmax = Math.max(...series.map((s) => s.t[s.t.length - 1]), band ? band.to + 2 : -Infinity);
+  const xmax = Math.max(...series.map((s) => s.t[s.t.length - 1]));
   const pts = series.map((s) => s.t.map((t, i) => i).filter((i) => s.t[i] >= xmin));
-  const wTop = Math.max(5, targetYield || 0, ...series.flatMap((s, k) => pts[k].map((i) => s.w[i])));
+  const wTop = Math.max(5, ...series.flatMap((s, k) => pts[k].map((i) => s.w[i])));
   const fTop = flow ? Math.max(1, ...series.flatMap((s, k) => (s.f ? pts[k].map((i) => s.f[i]) : []))) : 1;
   const wStep = niceStep(wTop * 1.08, 4), wMax = Math.ceil((wTop * 1.08) / wStep) * wStep;
   const fStep = niceStep(fTop * 1.1, 4), fMax = Math.ceil((fTop * 1.1) / fStep) * fStep;
@@ -195,10 +163,6 @@ function chart({ series, markers = [], flow = true, height = 230, band = null, t
     class: `chart${animate ? " animate" : ""}`, viewBox: `0 0 ${W} ${H}`, role: "img",
     "aria-label": series.map((s) => s.label).filter(Boolean).join(", ") || "Vægt og flow over tid",
   });
-  if (band) {
-    const x1 = X(Math.max(xmin, band.from)), x2 = X(Math.min(xmax, band.to));
-    root.append(svg("rect", { class: "band", x: x1, y: T, width: Math.max(0, x2 - x1), height: H - T - B, rx: 4 }));
-  }
   for (let w = 0; w <= wMax + 1e-9; w += wStep) {
     root.append(svg("line", { class: "grid", x1: L, x2: W - R, y1: Yw(w), y2: Yw(w) }));
     root.append(svg("text", { x: L - 6, y: Yw(w) + 4, "text-anchor": "end", text: num(w, 0) }));
@@ -214,15 +178,6 @@ function chart({ series, markers = [], flow = true, height = 230, band = null, t
   // Units sit above the plot, clear of the top tick labels.
   root.append(svg("text", { x: L - 6, y: 11, "text-anchor": "end", text: "g" }));
   if (flow) root.append(svg("text", { x: W - R + 6, y: 11, text: "g/s" }));
-  if (targetYield) {
-    root.append(svg("line", { class: "target", x1: L, x2: W - R, y1: Yw(targetYield), y2: Yw(targetYield) }));
-    root.append(svg("text", {
-      // Just under the line, mid-chart: clear of the marker labels above and of the weight curve,
-      // which is still well below the target there.
-      class: "band-label mark-label", x: L + (W - L - R) * 0.5, y: Yw(targetYield) + 13, "text-anchor": "middle",
-      text: `mål ${num(targetYield, 0)} g`,
-    }));
-  }
 
   for (const m of markers) {
     if (m.x < xmin || m.x > xmax) continue;
@@ -282,20 +237,18 @@ function chart({ series, markers = [], flow = true, height = 230, band = null, t
 }
 
 /** The list's little curve: weight from first drops, on a shared time scale so speed shows. */
-function spark(thumb, v) {
-  const t = targets();
+function spark(thumb) {
   const idx = thumb.t_s.map((x, i) => i).filter((i) => thumb.t_s[i] >= -1);
   const t0 = -1;
-  const t1 = Math.max(thumb.t_s[idx[idx.length - 1]], t.tmax + 6);
+  const t1 = Math.max(thumb.t_s[idx[idx.length - 1]], SPARK_SECONDS);
   const top = Math.max(5, ...idx.map((i) => thumb.weight_g[i]));
   const X = (s) => 1 + ((s - t0) / (t1 - t0)) * 62;
   const d = idx.map((i, n) => {
     const y = 32 - (Math.max(0, thumb.weight_g[i]) / top) * 28;
     return `${n ? "L" : "M"}${X(thumb.t_s[i]).toFixed(1)} ${y.toFixed(1)}`;
   }).join("");
-  const stroke = v && v.cls === "warn" ? "var(--muted)" : "var(--flow)";
   return svg("svg", { class: "spark", viewBox: "0 0 64 34", "aria-hidden": "true" },
-    svg("path", { d, fill: "none", stroke, "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    svg("path", { d, fill: "none", stroke: "var(--flow)", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round" }));
 }
 
 // ------------------------------------------------------------------ list
@@ -330,8 +283,7 @@ function renderList() {
   const shots = state.shots;
   const head = el("div", { class: "greeting" },
     el("h2", { text: greeting() }),
-    shots.length ? weekLine(shots) : null,
-    el("p", {}, el("a", { href: "#maal", class: "back", text: `Mål: ${targetText(targets())} ›` })));
+    shots.length ? weekLine(shots) : null);
   if (!shots.length) {
     render(head, el("div", { class: "empty" },
       el("p", { text: "Ingen shots endnu." }),
@@ -363,16 +315,13 @@ function renderList() {
 }
 
 function card(shot) {
-  const v = verdict(shot);
   const selected = state.selected.has(shot.id);
-  // The verdict shows only as the curve's colour here; the line below tells something about the
-  // shot instead: the first line of its notes, or else its ratio.
+  // The line under time and bean: the first line of the notes, or else the ratio.
   const note = (shot.notes || "").split("\n")[0].trim();
   const sub = note || ratio(shot);
   return el("a", {
     class: `card${selected ? " selected" : ""}`, href: `#shot-${shot.id}`,
     "aria-pressed": state.comparing ? String(selected) : null,
-    "aria-label": v ? `${clock(shot.started_at)}, ${unit(shot.yield_g, "g")}, ${v.text}` : null,
     onclick: (event) => {
       if (!state.comparing) return;
       event.preventDefault();
@@ -381,7 +330,7 @@ function card(shot) {
       event.currentTarget.setAttribute("aria-pressed", String(state.selected.has(shot.id)));
     },
   },
-  spark(shot.thumb, v),
+  spark(shot.thumb),
   el("div", { class: "mid" },
     el("span", { class: "when num", text: `${clock(shot.started_at)} · ${shot.bean || "Ingen bønne"}` }),
     sub ? el("span", { class: `sub${note ? " note" : " num"}`, text: sub }) : null),
@@ -430,7 +379,6 @@ function stat(label, value, note) {
 }
 
 function hero(shot) {
-  const t = targets();
   const from = shot.dose_g
     ? el("span", { class: "from num" }, "fra ", el("b", { text: unit(shot.dose_g, "g") }), " · ", el("b", { text: ratio(shot) }))
     : el("span", { class: "from" }, "Tilføj dosis for at se ratio");
@@ -440,7 +388,7 @@ function hero(shot) {
       el("div", { class: "side" }, from)),
     el("div", { class: "meta num" },
       shot.bean ? el("b", { text: shot.bean }) : "Ingen bønne",
-      ` · ${unit(shot.flow_duration_s, "s")} · mål ${targetText(t)}`));
+      ` · ${unit(shot.flow_duration_s, "s")}`));
 }
 
 async function showShot(id) {
@@ -448,7 +396,6 @@ async function showShot(id) {
   render(el("p", { class: "empty", text: "Henter shot…" }));
   const shot = await api(`shots/${id}`);
   setBar(shotTitle(shot), { back: true });
-  const t = targets();
   const c = shot.curve;
   const m = shot.machine;
   render(
@@ -456,14 +403,11 @@ async function showShot(id) {
     chart({
       series: [{ t: c.t_s, w: c.weight_g, f: c.flow_gps }],
       markers: markersFor(shot),
-      band: { from: t.tmin, to: t.tmax },
-      targetYield: shot.dose_g ? shot.dose_g * t.ratio : null,
       animate: true,
     }),
     el("div", { class: "legend" },
       el("span", {}, el("i", { style: { background: "var(--weight)" } }), "vægt"),
       el("span", {}, el("i", { class: "area", style: { background: "var(--flow)" } }), "flow"),
-      el("span", {}, el("i", { class: "band" }), "målvindue"),
       el("span", { text: "sekunder fra første dråbe" })),
     el("div", { class: "stats" },
       stat("Hovedflow", unit(shot.main_flow_gps, "g/s"), "10–90 % af udbyttet"),
@@ -538,7 +482,7 @@ function notesForm(shot) {
           if (i >= 0) state.shots[i] = { ...updated, thumb: state.shots[i].thumb };
         }
         buzz();
-        // Dose changes the ratio, the verdict and the target line: redraw the shot.
+        // Dose changes the ratio in the hero: redraw the shot.
         await showShot(shot.id);
         return;
       } catch (err) {
@@ -555,51 +499,12 @@ function notesForm(shot) {
   el("div", { class: "actions" }, save, status));
 }
 
-// ------------------------------------------------------------------ targets view
-
-function showTargets() {
-  setBar("Mål", { back: true });
-  const t = targets();
-  const status = el("span", { class: "status", role: "status" });
-  const field = (id, label, value, digits) => el("label", { for: id }, label,
-    el("input", { id, name: id, inputmode: "decimal", autocomplete: "off", value: num(value, digits) }));
-  render(
-    el("section", { class: "greeting" },
-      el("h2", { text: "Dine mål" }),
-      el("p", { text: "Hvert shot bliver vurderet mod dem. De gemmes kun på denne telefon." })),
-    el("form", {
-      class: "notes",
-      onsubmit: (event) => {
-        event.preventDefault();
-        const next = {
-          ratio: parseNum($("ratio").value), tmin: parseNum($("tmin").value), tmax: parseNum($("tmax").value),
-        };
-        if (!(next.ratio >= 1 && next.ratio <= 5)) { status.textContent = "Ratio skal være mellem 1 og 5."; return; }
-        if (!(next.tmin > 0 && next.tmax > next.tmin && next.tmax < 120)) {
-          status.textContent = "Tiden skal være fra–til i sekunder, fx 25 og 32.";
-          return;
-        }
-        saveTargets(next);
-        buzz();
-        location.hash = "";
-      },
-    },
-    el("div", { class: "row three" },
-      field("ratio", "Ratio 1:", t.ratio, 1),
-      field("tmin", "Fra (s)", t.tmin, 0),
-      field("tmax", "Til (s)", t.tmax, 0)),
-    el("p", { class: "hint", text: "Tiden måles fra første dråbe til flowet stopper. Et shot er i mål, når tiden er i vinduet og ratioen højst 0,25 fra målet." }),
-    el("div", { class: "actions" }, el("button", { class: "primary", type: "submit", text: "Gem mål" }), status)),
-  );
-}
-
 // ------------------------------------------------------------------ compare
 
 async function showCompare(ids) {
   setBar("Sammenligning", { back: true });
   render(el("p", { class: "empty", text: "Henter shots…" }));
   const shots = await Promise.all(ids.map((id) => api(`shots/${id}`)));
-  const t = targets();
   const series = shots.map((s, k) => ({
     t: s.curve.t_s, w: s.curve.weight_g, f: s.curve.flow_gps, color: COLORS[k], label: shotTitle(s),
   }));
@@ -616,7 +521,7 @@ async function showCompare(ids) {
       row("Pumpe → dråbe", (s) => unit(s.machine && s.machine.pump_to_first_drops_s, "s")),
       row("Bønne", (s) => s.bean || "–", "wrap")));
   render(
-    chart({ series, flow: true, band: { from: t.tmin, to: t.tmax } }),
+    chart({ series, flow: true }),
     el("div", { class: "legend" },
       shots.map((s, k) => el("a", { href: `#shot-${s.id}` }, el("i", { style: { background: COLORS[k] } }), shotTitle(s))),
       el("span", { text: "fuld linje: vægt · stiplet: flow" })),
@@ -633,7 +538,6 @@ async function route() {
     let match;
     if ((match = /^shot-(\d+)$/.exec(hash))) await showShot(Number(match[1]));
     else if ((match = /^compare-(\d+(?:-\d+){1,3})$/.exec(hash))) await showCompare(match[1].split("-").map(Number));
-    else if (hash === "maal") showTargets();
     else await showList();
   } catch (err) {
     showError(err);
@@ -641,6 +545,8 @@ async function route() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  // Targets were dropped from the app; clear what an earlier version saved on this device.
+  try { localStorage.removeItem("shots.targets.v1"); } catch { /* storage may be off */ }
   $("compare-toggle").addEventListener("click", () => setComparing(!state.comparing));
   $("back").addEventListener("click", (event) => {
     event.preventDefault();
