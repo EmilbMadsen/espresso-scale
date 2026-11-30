@@ -6,6 +6,7 @@
 #   secrets/scale_ingest_token          owner 10001, mode 0400 (same value as API_INGEST_TOKEN
 #                                       in firmware/include/config.h)
 # Cloudflare Tunnel: public hostname scale.<DOMAIN> -> HTTP scale:8000
+# Cloudflare Access: self-hosted application scale.<DOMAIN>/app (only /app, nothing else)
 
 services:
   scale:
@@ -16,6 +17,9 @@ services:
       ESPRESSO_SCALE_PUBLIC_URL: https://scale.${DOMAIN:?set DOMAIN in .env}
       ESPRESSO_SCALE_CLIENT_IP_HEADER: CF-Connecting-IP
       ESPRESSO_SCALE_TZ: Europe/Copenhagen
+      # Web app at /app: both empty = off. Values come from the Cloudflare Access application.
+      ESPRESSO_SCALE_ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
+      ESPRESSO_SCALE_ACCESS_AUD: ${ACCESS_AUD:-}
     secrets:
       - source: scale_ingest_token
         target: scale_ingest_token

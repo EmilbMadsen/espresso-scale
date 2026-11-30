@@ -1,0 +1,488 @@
+"use strict";
+// Shots: the phone view of the espresso scale. Plain DOM, no libraries.
+// Views by hash: "" list, "#shot-12" one shot, "#compare-3-7" curves on top of each other.
+
+const PAGE = 30;
+const MAX_COMPARE = 4;
+const SVG = "http://www.w3.org/2000/svg";
+const COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)"];
+
+const state = { shots: null, more: false, comparing: false, selected: new Set() };
+const $ = (id) => document.getElementById(id);
+
+// ------------------------------------------------------------------ helpers
+
+function el(tag, attrs, ...kids) {
+  const node = document.createElement(tag);
+  return fill(node, attrs, kids);
+}
+function svg(tag, attrs, ...kids) {
+  const node = document.createElementNS(SVG, tag);
+  return fill(node, attrs, kids);
+}
+function fill(node, attrs, kids) {
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value == null || value === false) continue;
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "text") node.textContent = value;
+    // CSSOM, not the style attribute: the page's CSP blocks inline style attributes.
+    else if (key === "style") for (const [prop, v] of Object.entries(value)) node.style.setProperty(prop, v);
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return node;
+}
+
+const numberFormats = new Map();
+function num(value, digits = 1) {
+  if (value == null || Number.isNaN(value)) return "–";
+  if (!numberFormats.has(digits)) {
+    numberFormats.set(digits, new Intl.NumberFormat("da-DK", {
+      minimumFractionDigits: digits, maximumFractionDigits: digits,
+    }));
+  }
+  return numberFormats.get(digits).format(value);
+}
+const unit = (value, u, digits = 1) => (value == null ? "–" : `${num(value, digits)} ${u}`);
+const ratio = (shot) => (shot.ratio == null ? null : `1:${num(shot.ratio, 1)}`);
+
+const clockFormat = new Intl.DateTimeFormat("da-DK", { hour: "2-digit", minute: "2-digit" });
+const dayFormat = new Intl.DateTimeFormat("da-DK", { weekday: "long", day: "numeric", month: "short" });
+const shortDayFormat = new Intl.DateTimeFormat("da-DK", { weekday: "short", day: "numeric", month: "short" });
+const clock = (iso) => clockFormat.format(new Date(iso));
+function dayKey(iso) {
+  const d = new Date(iso);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+function dayLabel(iso) {
+  const d = new Date(iso);
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (dayKey(iso) === dayKey(today.toISOString())) return "I dag";
+  if (dayKey(iso) === dayKey(yesterday.toISOString())) return "I går";
+  return dayFormat.format(d);
+}
+const shotTitle = (shot) => `${shortDayFormat.format(new Date(shot.started_at))} · ${clock(shot.started_at)}`;
+
+function median(values) {
+  const v = values.filter((x) => x != null).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const mid = Math.floor(v.length / 2);
+  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(`api/${path}`, {
+    credentials: "same-origin",
+    ...options,
+    headers: { Accept: "application/json", ...(options.headers || {}) },
+  });
+  if (res.status === 401 || res.status === 403) {
+    throw new Error("Du er ikke logget ind længere. Genindlæs siden for at logge ind igen.");
+  }
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `Serveren svarede ${res.status}.`);
+  return body;
+}
+
+function setBar(title, { back = false, compare = false } = {}) {
+  $("title").textContent = title;
+  $("back").hidden = !back;
+  $("compare-toggle").hidden = !compare;
+  document.title = title === "Shots" ? "Shots" : `${title} · Shots`;
+}
+
+function showError(err) {
+  $("view").replaceChildren(el("p", { class: "error", text: err.message || String(err) }));
+}
+
+// ------------------------------------------------------------------ chart
+
+function niceStep(max, ticks) {
+  const raw = max / ticks;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * power >= raw) return m * power;
+  return 10 * power;
+}
+
+/**
+ * series: [{ t: [s], w: [g], f: [g/s] | null, color, label }]
+ * markers: [{ x, label, cls }]
+ */
+function chart({ series, markers = [], flow = true, height = 230 }) {
+  const W = 360, H = height, L = 34, R = flow ? 34 : 12, T = 26, B = 24;
+  // Show at most 4 s of pre-roll, but always room for the pump-start marker.
+  const dataStart = Math.max(-4, Math.min(...series.map((s) => s.t[0])));
+  const xmin = Math.min(dataStart, ...markers.map((m) => m.x - 1));
+  const xmax = Math.max(...series.map((s) => s.t[s.t.length - 1]));
+  const pts = series.map((s) => s.t.map((t, i) => i).filter((i) => s.t[i] >= xmin));
+  const wTop = Math.max(5, ...series.flatMap((s, k) => pts[k].map((i) => s.w[i])));
+  const fTop = flow ? Math.max(1, ...series.flatMap((s, k) => (s.f ? pts[k].map((i) => s.f[i]) : []))) : 1;
+  const wStep = niceStep(wTop * 1.05, 4), wMax = Math.ceil((wTop * 1.05) / wStep) * wStep;
+  const fStep = niceStep(fTop * 1.1, 4), fMax = Math.ceil((fTop * 1.1) / fStep) * fStep;
+  const xStep = xmax - xmin > 40 ? 10 : 5;
+  const X = (t) => L + ((t - xmin) / (xmax - xmin || 1)) * (W - L - R);
+  const Yw = (w) => H - B - (Math.max(0, w) / wMax) * (H - T - B);
+  const Yf = (f) => H - B - (Math.max(0, f) / fMax) * (H - T - B);
+
+  const root = svg("svg", {
+    class: "chart", viewBox: `0 0 ${W} ${H}`, role: "img",
+    "aria-label": series.map((s) => s.label).filter(Boolean).join(", ") || "Vægt og flow over tid",
+  });
+  for (let w = 0; w <= wMax + 1e-9; w += wStep) {
+    root.append(svg("line", { class: "grid", x1: L, x2: W - R, y1: Yw(w), y2: Yw(w) }));
+    root.append(svg("text", { x: L - 6, y: Yw(w) + 4, "text-anchor": "end", text: num(w, 0) }));
+  }
+  if (flow) {
+    for (let f = 0; f <= fMax + 1e-9; f += fStep) {
+      root.append(svg("text", { x: W - R + 6, y: Yf(f) + 4, text: num(f, fStep < 1 ? 1 : 0) }));
+    }
+  }
+  for (let t = Math.ceil(xmin / xStep) * xStep; t <= xmax; t += xStep) {
+    root.append(svg("text", { x: X(t), y: H - 6, "text-anchor": "middle", text: `${t}` }));
+  }
+  // Units sit above the plot, clear of the top tick labels.
+  root.append(svg("text", { x: L - 6, y: 11, "text-anchor": "end", text: "g" }));
+  if (flow) root.append(svg("text", { x: W - R + 6, y: 11, text: "g/s" }));
+
+  for (const m of markers) {
+    if (m.x < xmin || m.x > xmax) continue;
+    root.append(svg("line", { class: `mark ${m.cls || ""}`, x1: X(m.x), x2: X(m.x), y1: T, y2: H - B }));
+    root.append(svg("text", {
+      class: `mark-label ${m.cls || ""}`, x: X(m.x) + 4, y: T + 10 + (m.row || 0) * 12, text: m.label,
+    }));
+  }
+  series.forEach((s, k) => {
+    const line = (ys, scale) => pts[k].map((i, n) => `${n ? "L" : "M"}${X(s.t[i]).toFixed(1)} ${scale(ys[i]).toFixed(1)}`).join("");
+    if (flow && s.f) root.append(svg("path", { class: "f", d: line(s.f, Yf), style: series.length > 1 ? { stroke: s.color, opacity: ".45", "stroke-dasharray": "3 3" } : null }));
+    root.append(svg("path", { class: "w", d: line(s.w, Yw), style: s.color ? { stroke: s.color } : null }));
+  });
+
+  // Touch or hover: a cursor with the values at that moment.
+  const cursor = svg("line", { class: "cursor", y1: T, y2: H - B, visibility: "hidden" });
+  root.append(cursor);
+  const readout = el("div", { class: "readout num", hidden: true });
+  const at = (s, t) => {
+    let best = 0;
+    for (let i = 1; i < s.t.length; i++) if (Math.abs(s.t[i] - t) < Math.abs(s.t[best] - t)) best = i;
+    return best;
+  };
+  const move = (event) => {
+    const box = root.getBoundingClientRect();
+    const x = ((event.clientX - box.left) / box.width) * W;
+    const t = Math.min(xmax, Math.max(xmin, xmin + ((x - L) / (W - L - R)) * (xmax - xmin)));
+    cursor.setAttribute("x1", X(t));
+    cursor.setAttribute("x2", X(t));
+    cursor.setAttribute("visibility", "visible");
+    const parts = series.map((s) => {
+      const i = at(s, t);
+      return series.length === 1 && s.f ? `${num(s.w[i])} g · ${num(s.f[i])} g/s` : `${num(s.w[i])} g`;
+    });
+    readout.textContent = `${num(t)} s · ${parts.join(" / ")}`;
+    readout.hidden = false;
+  };
+  const leave = () => { cursor.setAttribute("visibility", "hidden"); readout.hidden = true; };
+  root.addEventListener("pointerdown", move);
+  root.addEventListener("pointermove", move);
+  root.addEventListener("pointerleave", leave);
+  root.addEventListener("pointercancel", leave);
+
+  return el("div", { class: "chart-box" }, readout, root);
+}
+
+function spark(thumb) {
+  const idx = thumb.t_s.map((t, i) => i).filter((i) => thumb.t_s[i] >= -1);
+  const t0 = thumb.t_s[idx[0]], t1 = thumb.t_s[idx[idx.length - 1]];
+  const top = Math.max(5, ...idx.map((i) => thumb.weight_g[i]));
+  const d = idx.map((i, n) => {
+    const x = 2 + ((thumb.t_s[i] - t0) / (t1 - t0 || 1)) * 72;
+    const y = 38 - (Math.max(0, thumb.weight_g[i]) / top) * 34;
+    return `${n ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`;
+  }).join("");
+  return svg("svg", { class: "spark", viewBox: "0 0 76 40", preserveAspectRatio: "none", "aria-hidden": "true" },
+    svg("path", { d, fill: "none", stroke: "var(--weight)", "stroke-width": 2, "vector-effect": "non-scaling-stroke" }));
+}
+
+// ------------------------------------------------------------------ list
+
+async function loadShots(more = false) {
+  const before = more && state.shots.length ? `&before_id=${state.shots[state.shots.length - 1].id}` : "";
+  const { shots } = await api(`shots?limit=${PAGE}${before}`);
+  state.shots = more ? state.shots.concat(shots) : shots;
+  state.more = shots.length === PAGE;
+}
+
+async function showList() {
+  setBar("Shots", { compare: true });
+  if (!state.shots) {
+    $("view").replaceChildren(el("p", { class: "empty", text: "Henter shots…" }));
+    await loadShots();
+  }
+  renderList();
+}
+
+function renderList() {
+  const shots = state.shots;
+  if (!shots.length) {
+    $("view").replaceChildren(el("div", { class: "empty" },
+      el("p", { text: "Ingen shots endnu." }),
+      el("p", { text: "Når broen har uploadet det første shot fra vægten, dukker det op her." })));
+    return;
+  }
+  const weekAgo = Date.now() - 7 * 864e5;
+  const week = shots.filter((s) => new Date(s.started_at).getTime() >= weekAgo);
+  const nodes = [];
+  if (week.length) {
+    nodes.push(el("p", { class: "summary num" },
+      el("span", {}, "Seneste 7 dage: ", el("b", { text: `${week.length} shots` })),
+      el("span", {}, "median ", el("b", { text: unit(median(week.map((s) => s.yield_g)), "g") }),
+        " på ", el("b", { text: unit(median(week.map((s) => s.flow_duration_s)), "s") }))));
+  }
+  let day = null;
+  let group = null;
+  for (const shot of shots) {
+    if (dayKey(shot.started_at) !== day) {
+      day = dayKey(shot.started_at);
+      nodes.push(el("h2", { class: "day", text: dayLabel(shot.started_at) }));
+      group = el("div", { class: "list" });
+      nodes.push(group);
+    }
+    group.append(card(shot));
+  }
+  if (state.more) {
+    nodes.push(el("button", {
+      class: "secondary more", type: "button", text: "Vis ældre shots",
+      onclick: async (event) => {
+        event.target.disabled = true;
+        try { await loadShots(true); renderList(); } catch (err) { showError(err); }
+      },
+    }));
+  }
+  $("view").replaceChildren(...nodes);
+}
+
+function card(shot) {
+  const sub = [shot.bean || "Ingen bønne", ratio(shot)].filter(Boolean).join(" · ");
+  const selected = state.selected.has(shot.id);
+  return el("a", {
+    class: `card${selected ? " selected" : ""}`, href: `#shot-${shot.id}`,
+    "aria-pressed": state.comparing ? String(selected) : null,
+    onclick: (event) => {
+      if (!state.comparing) return;
+      event.preventDefault();
+      toggleSelected(shot.id);
+      event.currentTarget.classList.toggle("selected", state.selected.has(shot.id));
+      event.currentTarget.setAttribute("aria-pressed", String(state.selected.has(shot.id)));
+    },
+  },
+  spark(shot.thumb),
+  el("div", { class: "mid" },
+    el("span", { class: "when num" }, clock(shot.started_at), " ",
+      shot.machine ? el("span", { class: "pill", text: `pumpe ${num(shot.machine.extraction_seconds, 0)} s` }) : null),
+    el("span", { class: "sub", text: sub })),
+  el("div", { class: "right num" },
+    el("span", { class: "yield", text: unit(shot.yield_g, "g") }),
+    el("span", { class: "time", text: unit(shot.flow_duration_s, "s") })));
+}
+
+function toggleSelected(id) {
+  if (state.selected.has(id)) state.selected.delete(id);
+  else if (state.selected.size < MAX_COMPARE) state.selected.add(id);
+  updateTray();
+}
+
+function setComparing(on) {
+  state.comparing = on;
+  if (!on) state.selected.clear();
+  $("compare-toggle").setAttribute("aria-pressed", String(on));
+  $("compare-toggle").textContent = on ? "Færdig" : "Sammenlign";
+  document.body.classList.toggle("comparing", on);
+  updateTray();
+  if (!location.hash && state.shots) renderList();
+}
+
+function updateTray() {
+  const n = state.selected.size;
+  $("tray").hidden = !state.comparing || !!location.hash;
+  $("tray-text").textContent = n < 2 ? `Vælg 2–${MAX_COMPARE} shots` : `${n} shots valgt`;
+  const go = $("tray-go");
+  go.setAttribute("aria-disabled", String(n < 2));
+  go.href = `#compare-${[...state.selected].join("-")}`;
+}
+
+// ------------------------------------------------------------------ one shot
+
+function markersFor(shot) {
+  const marks = [{ x: 0, label: "første dråbe" }];
+  if (shot.flow_duration_s != null) marks.push({ x: shot.flow_duration_s, label: "slut", row: 1 });
+  const pump = shot.machine && shot.machine.pump_to_first_drops_s;
+  if (pump != null) marks.push({ x: -pump, label: "pumpe", cls: "pump", row: 1 });
+  return marks;
+}
+
+function stat(label, value, note) {
+  return el("div", { class: "stat" }, el("span", { text: label }), el("b", { class: "num", text: value }),
+    note ? el("small", { text: note }) : null);
+}
+
+async function showShot(id) {
+  setBar("Shot", { back: true });
+  $("view").replaceChildren(el("p", { class: "empty", text: "Henter shot…" }));
+  const shot = await api(`shots/${id}`);
+  setBar(shotTitle(shot), { back: true });
+  const c = shot.curve;
+  const m = shot.machine;
+  const nodes = [
+    chart({ series: [{ t: c.t_s, w: c.weight_g, f: c.flow_gps }], markers: markersFor(shot) }),
+    el("div", { class: "legend" },
+      el("span", {}, el("i", { style: { background: "var(--weight)" } }), "vægt (g)"),
+      el("span", {}, el("i", { style: { background: "var(--flow)" } }), "flow (g/s)"),
+      el("span", { text: "sekunder fra første dråbe" })),
+    el("div", { class: "stats" },
+      stat("Udbytte", unit(shot.yield_g, "g"), shot.dose_g ? `${num(shot.dose_g)} g ind · ${ratio(shot)}` : null),
+      stat("Flowtid", unit(shot.flow_duration_s, "s"), "første dråbe til slut"),
+      m ? stat("Pumpetid", unit(m.extraction_seconds, "s"), "målt af maskinen") : null,
+      m && m.pump_to_first_drops_s != null ? stat("Pumpe → dråbe", unit(m.pump_to_first_drops_s, "s")) : null,
+      stat("Hovedflow", unit(shot.main_flow_gps, "g/s"), "10–90 % af udbyttet"),
+      stat("Topflow", unit(shot.peak_flow_gps, "g/s")),
+      stat("Gns. flow", unit(shot.mean_flow_gps, "g/s")),
+      m && m.target_temperature != null ? stat("Temperatur", unit(m.target_temperature, "°C"), "maskinens mål") : null),
+    machineLine(shot),
+    el("h2", { class: "section-title", text: "Noter" }),
+    notesForm(shot),
+  ];
+  $("view").replaceChildren(...nodes);
+}
+
+function machineLine(shot) {
+  if (shot.machine) {
+    return el("p", { class: "machine" }, el("span", { class: "pill", text: "Parret" }),
+      `med maskinens shot kl. ${clock(shot.machine.time)}`,
+      shot.ended_by_cup_lifted ? " · koppen blev løftet før flowet stoppede" : "");
+  }
+  const status = el("span", { class: "status" });
+  return el("p", { class: "machine" }, el("span", { class: "pill off", text: "Ikke parret" }),
+    "Maskinens shot er ikke fundet endnu.",
+    el("button", {
+      class: "secondary", type: "button", text: "Søg nu",
+      onclick: async (event) => {
+        event.target.disabled = true;
+        status.textContent = "Søger…";
+        try {
+          const { matched } = await api("match", { method: "POST" });
+          if (matched) { state.shots = null; await showShot(shot.id); return; }
+          status.textContent = "Intet match i maskinens seneste 15 shots.";
+        } catch (err) {
+          status.textContent = err.message;
+        }
+        event.target.disabled = false;
+      },
+    }), status);
+}
+
+function notesForm(shot) {
+  const beans = [...new Set((state.shots || []).map((s) => s.bean).filter(Boolean))];
+  const status = el("span", { class: "status", role: "status" });
+  const dose = el("input", {
+    id: "dose", name: "dose", inputmode: "decimal", autocomplete: "off", placeholder: "18,0",
+    value: shot.dose_g == null ? "" : num(shot.dose_g),
+  });
+  const bean = el("input", { id: "bean", name: "bean", list: "beans", autocomplete: "off", maxlength: 200, placeholder: "Fx Kenya Kiambu", value: shot.bean || "" });
+  const notes = el("textarea", { id: "notes", name: "notes", maxlength: 2000, placeholder: "Smag, kværnning, hvad du vil prøve næste gang" });
+  notes.value = shot.notes || "";
+  const save = el("button", { class: "primary", type: "submit", text: "Gem" });
+  return el("form", {
+    class: "notes",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const raw = dose.value.trim().replace(",", ".");
+      const doseValue = raw === "" ? null : Number(raw);
+      if (doseValue != null && !(doseValue > 0 && doseValue < 100)) {
+        status.textContent = "Dosis skal være et tal mellem 0 og 100 g.";
+        dose.focus();
+        return;
+      }
+      save.disabled = true;
+      status.textContent = "Gemmer…";
+      try {
+        const updated = await api(`shots/${shot.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dose_g: doseValue, bean: bean.value, notes: notes.value }),
+        });
+        if (state.shots) {
+          const i = state.shots.findIndex((s) => s.id === shot.id);
+          if (i >= 0) state.shots[i] = { ...updated, thumb: state.shots[i].thumb };
+        }
+        status.textContent = `Gemt kl. ${clockFormat.format(new Date())}`;
+      } catch (err) {
+        status.textContent = err.message;
+      }
+      save.disabled = false;
+    },
+  },
+  el("div", { class: "row" },
+    el("label", { for: "dose" }, "Dosis (g)", dose),
+    el("label", { for: "bean" }, "Bønne", bean)),
+  el("datalist", { id: "beans" }, beans.map((b) => el("option", { value: b }))),
+  el("label", { for: "notes" }, "Noter", notes),
+  el("div", { class: "actions" }, save, status));
+}
+
+// ------------------------------------------------------------------ compare
+
+async function showCompare(ids) {
+  setBar("Sammenligning", { back: true });
+  $("view").replaceChildren(el("p", { class: "empty", text: "Henter shots…" }));
+  const shots = await Promise.all(ids.map((id) => api(`shots/${id}`)));
+  const series = shots.map((s, k) => ({
+    t: s.curve.t_s, w: s.curve.weight_g, f: s.curve.flow_gps, color: COLORS[k], label: shotTitle(s),
+  }));
+  const row = (label, fn, cls) => el("tr", { class: cls }, el("th", { scope: "row", text: label }),
+    shots.map((s) => el("td", { class: "num", text: fn(s) })));
+  const table = el("table", { class: "compare-table" },
+    el("thead", {}, el("tr", {}, el("th", {}),
+      shots.map((s, k) => el("th", { scope: "col" }, el("i", { style: { background: COLORS[k] } }), clock(s.started_at))))),
+    el("tbody", {},
+      row("Udbytte", (s) => unit(s.yield_g, "g")),
+      row("Flowtid", (s) => unit(s.flow_duration_s, "s")),
+      row("Ratio", (s) => ratio(s) || "–"),
+      row("Hovedflow", (s) => unit(s.main_flow_gps, "g/s")),
+      row("Pumpe → dråbe", (s) => unit(s.machine && s.machine.pump_to_first_drops_s, "s")),
+      row("Bønne", (s) => s.bean || "–", "wrap")));
+  $("view").replaceChildren(
+    chart({ series, flow: true }),
+    el("div", { class: "legend" },
+      shots.map((s, k) => el("a", { href: `#shot-${s.id}` }, el("i", { style: { background: COLORS[k] } }), shotTitle(s))),
+      el("span", { text: "fuld linje: vægt · stiplet: flow" })),
+    el("div", { class: "table-wrap" }, table));
+}
+
+// ------------------------------------------------------------------ routing
+
+async function route() {
+  const hash = location.hash.slice(1);
+  updateTray();
+  window.scrollTo(0, 0);
+  try {
+    let match;
+    if ((match = /^shot-(\d+)$/.exec(hash))) await showShot(Number(match[1]));
+    else if ((match = /^compare-(\d+(?:-\d+){1,3})$/.exec(hash))) await showCompare(match[1].split("-").map(Number));
+    else await showList();
+  } catch (err) {
+    showError(err);
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  $("compare-toggle").addEventListener("click", () => setComparing(!state.comparing));
+  $("back").addEventListener("click", (event) => {
+    event.preventDefault();
+    location.hash = "";
+  });
+  window.addEventListener("hashchange", route);
+  route();
+});

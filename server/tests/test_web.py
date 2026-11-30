@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from mcp_owner_auth import ConfigError, OwnerAuthConfig
+from starlette.testclient import TestClient
+from test_app import INGEST, PUBLIC, FakeMachine, ingest, now_ms, shot_payload
+
+from espresso_scale import app as app_module
+from espresso_scale.app import Settings, create_app, web_access
+from espresso_scale.web import CloudflareAccess
+
+TEAM = "espresso.cloudflareaccess.com"
+AUD = "a" * 64
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+ORIGIN = {"Origin": PUBLIC}
+
+
+class FakeKeys:
+    """Stands in for jwt.PyJWKClient: always hands out the test key."""
+
+    class _Key:
+        key = KEY.public_key()
+
+    def get_signing_key_from_jwt(self, token: str) -> Any:
+        return self._Key()
+
+
+def access_token(**overrides: Any) -> str:
+    now = int(time.time())
+    claims = {
+        "aud": [AUD],
+        "iss": f"https://{TEAM}",
+        "email": "owner@example.com",
+        "sub": "user-1",
+        "iat": now,
+        "exp": now + 600,
+        **overrides,
+    }
+    return jwt.encode(claims, KEY, algorithm="RS256")
+
+
+def auth(token: str | None = None) -> dict[str, str]:
+    return {"Cf-Access-Jwt-Assertion": token or access_token()}
+
+
+def build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, web: Any) -> Iterator[TestClient]:
+    monkeypatch.setattr(app_module, "MATCH_DELAY_S", 3600.0)
+    bearer = tmp_path / "bearer"
+    bearer.write_text("static-mcp-token-0123456789abcdef-0123456789")
+    config = OwnerAuthConfig(
+        public_url=PUBLIC,
+        state_dir=tmp_path,
+        app_name="Espresso scale",
+        command="espresso-scale-server",
+        auth_mode="static_bearer",
+        static_bearer_file=bearer,
+    )
+    settings = Settings(state_dir=tmp_path, ingest_token=INGEST, auth=config, web=web)
+    with TestClient(create_app(settings, FakeMachine()), base_url=PUBLIC) as c:
+        yield c
+
+
+@pytest.fixture
+def web(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    access = CloudflareAccess(TEAM, AUD, jwks_client=FakeKeys())
+    yield from build(tmp_path, monkeypatch, access)
+
+
+def test_web_app_is_off_without_access_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for client in build(tmp_path, monkeypatch, None):
+        assert client.get("/app/", headers=auth()).status_code == 404
+        assert client.get("/app/api/shots", headers=auth()).status_code == 404
+
+
+def test_requires_a_valid_access_token(web: TestClient) -> None:
+    assert web.get("/app/api/shots").status_code == 401
+    assert web.get("/app/api/shots", headers=auth("not-a-jwt")).status_code == 403
+    for bad in (
+        access_token(aud=["another-app"]),
+        access_token(iss="https://evil.cloudflareaccess.com"),
+        access_token(exp=int(time.time()) - 10),
+    ):
+        assert web.get("/app/api/shots", headers=auth(bad)).status_code == 403
+    assert web.get("/app/api/shots", headers=auth()).status_code == 200
+    web.cookies.set("CF_Authorization", access_token())
+    assert web.get("/app/api/shots").status_code == 200
+
+
+def test_page_and_static_files(web: TestClient) -> None:
+    r = web.get("/app", headers=auth(), follow_redirects=False)
+    assert r.status_code == 308 and r.headers["location"] == "/app/"
+    page = web.get("/app/", headers=auth())
+    assert page.status_code == 200
+    assert "script-src 'self'" in page.headers["content-security-policy"]
+    assert '<script src="app.js"' in page.text
+    for name in ("app.js", "app.css", "manifest.webmanifest", "icon.svg", "icon-180.png"):
+        assert web.get(f"/app/{name}", headers=auth()).status_code == 200, name
+    assert web.get("/app/secrets.txt", headers=auth()).status_code == 404
+
+
+def test_list_and_detail(web: TestClient) -> None:
+    for offset in (120_000, 60_000):
+        assert ingest(web, shot_payload(now_ms() - offset)).status_code == 201
+    shots = web.get("/app/api/shots", headers=auth()).json()["shots"]
+    assert [s["id"] for s in shots] == [2, 1]
+    assert shots[0]["yield_g"] == pytest.approx(34.1, abs=0.2)
+    assert len(shots[0]["thumb"]["t_s"]) == len(shots[0]["thumb"]["weight_g"]) > 10
+    older = web.get("/app/api/shots?before_id=2", headers=auth()).json()["shots"]
+    assert [s["id"] for s in older] == [1]
+    assert web.get("/app/api/shots?limit=x", headers=auth()).status_code == 400
+
+    shot = web.get("/app/api/shots/1", headers=auth()).json()
+    assert shot["curve"]["t_s"][0] < 0 < shot["curve"]["t_s"][-1]
+    assert web.get("/app/api/shots/99", headers=auth()).status_code == 404
+
+
+def test_annotate(web: TestClient) -> None:
+    ingest(web, shot_payload(now_ms() - 60_000))
+    url = "/app/api/shots/1"
+
+    r = web.patch(url, json={"dose_g": 18, "bean": " Kenya "}, headers=auth())
+    assert r.status_code == 403  # no Origin: refused as cross-site
+
+    r = web.patch(url, json={"dose_g": 18, "bean": " Kenya "}, headers={**auth(), **ORIGIN})
+    assert r.status_code == 200
+    assert (r.json()["dose_g"], r.json()["bean"], r.json()["ratio"]) == (18, "Kenya", 1.9)
+
+    r = web.patch(url, json={"notes": "God"}, headers={**auth(), **ORIGIN})
+    assert (r.json()["bean"], r.json()["notes"]) == ("Kenya", "God")  # bean left alone
+
+    r = web.patch(url, json={"bean": "", "dose_g": None}, headers={**auth(), **ORIGIN})
+    assert (r.json()["bean"], r.json()["dose_g"], r.json()["notes"]) == (None, None, "God")
+
+    for body in ({"dose_g": 0}, {"dose_g": 150}, {"bean": "x" * 201}, {"rating": 5}):
+        assert web.patch(url, json=body, headers={**auth(), **ORIGIN}).status_code == 422
+    r = web.patch(url, content=b"bean=x", headers={**auth(), **ORIGIN})
+    assert r.status_code == 415
+    assert web.patch("/app/api/shots/99", json={}, headers={**auth(), **ORIGIN}).status_code == 404
+
+
+def test_match_endpoint(web: TestClient) -> None:
+    assert web.post("/app/api/match", headers=auth()).status_code == 403
+    r = web.post("/app/api/match", headers={**auth(), **ORIGIN})
+    assert r.status_code == 200 and r.json() == {"matched": 0}
+
+
+def test_upload_does_not_need_access(web: TestClient) -> None:
+    assert ingest(web, shot_payload(now_ms() - 60_000)).status_code == 201
+
+
+def test_access_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("ESPRESSO_SCALE_ACCESS_TEAM_DOMAIN", raising=False)
+    monkeypatch.delenv("ESPRESSO_SCALE_ACCESS_AUD", raising=False)
+    assert web_access() is None
+    monkeypatch.setenv("ESPRESSO_SCALE_ACCESS_TEAM_DOMAIN", TEAM)
+    with pytest.raises(ConfigError):
+        web_access()
+    monkeypatch.setenv("ESPRESSO_SCALE_ACCESS_AUD", "short")
+    with pytest.raises(ConfigError):
+        web_access()
+    monkeypatch.setenv("ESPRESSO_SCALE_ACCESS_AUD", AUD)
+    access = web_access()
+    assert isinstance(access, CloudflareAccess) and access.issuer == f"https://{TEAM}"
+    monkeypatch.setenv("ESPRESSO_SCALE_ACCESS_TEAM_DOMAIN", "example.com")
+    with pytest.raises(ConfigError):
+        web_access()
