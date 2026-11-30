@@ -104,15 +104,6 @@ main {
 .card .yield small { font-size: 13px; color: var(--muted); font-weight: 500; margin-left: 2px; }
 .card .time { color: var(--muted); font-size: 13px; }
 
-.verdict { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600;
-  color: var(--muted); }
-.verdict::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
-.verdict.ok { color: var(--ok); }
-.verdict.warn { color: var(--warn); }
-.verdict.chip { padding: 3px 10px; border-radius: 999px; background: var(--panel-2); }
-.verdict.chip.ok { background: var(--ok-bg); }
-.verdict.chip.warn { background: var(--warn-bg); }
-
 .pill { display: inline-block; font-size: 12px; padding: 2px 9px; border-radius: 999px;
   background: var(--ok-bg); color: var(--ok); font-weight: 600; }
 .pill.off { background: var(--panel-2); color: var(--muted); }

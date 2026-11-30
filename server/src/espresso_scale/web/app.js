@@ -159,10 +159,6 @@ function verdict(shot, t = targets()) {
   }
   return { cls: "ok", text: "I mål" };
 }
-function verdictNode(shot, chip = false) {
-  const v = verdict(shot);
-  return v ? el("span", { class: `verdict ${v.cls}${chip ? " chip" : ""}`, text: v.text }) : null;
-}
 
 // ------------------------------------------------------------------ chart
 
@@ -441,7 +437,7 @@ function hero(shot) {
   return el("section", { class: "hero" },
     el("div", { class: "big" },
       el("span", { class: "yield num" }, num(shot.yield_g), el("small", { text: "g" })),
-      el("div", { class: "side" }, from, verdictNode(shot, true))),
+      el("div", { class: "side" }, from)),
     el("div", { class: "meta num" },
       shot.bean ? el("b", { text: shot.bean }) : "Ingen bønne",
       ` · ${unit(shot.flow_duration_s, "s")} · mål ${targetText(t)}`));
@@ -616,7 +612,6 @@ async function showCompare(ids) {
       row("Udbytte", (s) => unit(s.yield_g, "g")),
       row("Flowtid", (s) => unit(s.flow_duration_s, "s")),
       row("Ratio", (s) => ratio(s) || "–"),
-      row("Vurdering", (s) => (verdict(s) || { text: "–" }).text, "wrap"),
       row("Hovedflow", (s) => unit(s.main_flow_gps, "g/s")),
       row("Pumpe → dråbe", (s) => unit(s.machine && s.machine.pump_to_first_drops_s, "s")),
       row("Bønne", (s) => s.bean || "–", "wrap")));
