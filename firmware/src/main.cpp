@@ -11,6 +11,7 @@
 #include <NimBLEDevice.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <esp_wifi.h>
 #include <sys/time.h>
 #include <time.h>
 
@@ -319,7 +320,19 @@ void setup() {
 
   packetQueue = xQueueCreate(64, sizeof(Packet));
 
+  // Log why Wi-Fi drops: 201 = network not found (wrong SSID or 5 GHz only),
+  // 15/202/204 = wrong password, 200/203 = signal or AP trouble.
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    Serial.printf("[wifi] disconnected (reason %u)\n", info.wifi_sta_disconnected.reason);
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) {
+    Serial.printf("[wifi] connected, ip %s, rssi %d\n", WiFi.localIP().toString().c_str(),
+                  WiFi.RSSI());
+  }, ARDUINO_EVENT_WIFI_STA_GOT_IP);
+
   WiFi.mode(WIFI_STA);
+  esp_wifi_set_country_code("DK", true);  // channels 1-13; the default may stop at 11
+
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);  // modem sleep stays on: required next to BLE
   configTzTime(TZ_INFO, "pool.ntp.org", "time.cloudflare.com");
