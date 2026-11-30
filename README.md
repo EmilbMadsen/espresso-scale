@@ -73,14 +73,19 @@ network cabinet.
 `src/root_certs.h` pins the root CAs Cloudflare uses: Google Trust Services, Let's Encrypt and
 SSL.com. Regenerate it with `scripts/gen_certs.sh`.
 
-**Check when the scale arrives**
+**Hardware notes** (checked with the real scale and an AtomS3 Lite, model C124; the older Atom
+Lite, C008, has an ESP32-PICO and won't work):
 
-- Does the scale advertise service `0x0FFE` or a name starting with `BOOKOO`?
-- Do the weight packets pass the XOR checksum? If every packet fails, build with
-  `-DVERIFY_CHECKSUM=0`.
-- What is the notification rate? It affects how detailed the curve is.
-- Is the BOOKOO app locked out while the bridge is connected? Most likely the scale accepts only
-  one BLE connection at a time.
+- The scale advertises as `BOOKOO_SC <serial>` and is found by name.
+- It sends about 10 weight notifications per second, and they all pass the XOR checksum, so
+  `VERIFY_CHECKSUM` stays on.
+- It accepts only one BLE connection at a time and stops advertising while the BOOKOO app is
+  connected. Close the app (or turn off Bluetooth on the phone) for the bridge to find it.
+- The ESP32-S3 only does 2.4 GHz Wi-Fi. The firmware sets the country code to DK so channels
+  12–13 work, and logs why Wi-Fi drops: reason 201 means the network wasn't found (check the
+  SSID), 15 means a wrong password.
+- If the Mac doesn't see a serial port (`/dev/cu.usbmodem*`), the USB-C cable is probably
+  charge-only. Hold the button while plugging in for download mode if flashing still fails.
 
 ## Server
 
@@ -104,16 +109,25 @@ Environment:
 The login is managed with `espresso-scale-server auth init | status | revoke-all | unlock |
 rotate-client`, the same as the other servers.
 
-## Deploying (later, when the hardware is here)
+## Deploying
+
+Runs as the `scale` service in `mcp-hosting` (see its README for everyday operations).
 
 1. Clone this repo to `/srv/mcp/src/espresso-scale` on the VPS.
-2. Create the ingest token:
-   `openssl rand -hex 32 > secrets/scale_ingest_token`, then
-   `chown 10001 secrets/scale_ingest_token` and `chmod 0400 secrets/scale_ingest_token`.
-   Put the same value in `firmware/include/config.h`.
+2. Create the ingest token with `openssl rand -hex 32` and write it to
+   `secrets/scale_ingest_token` (owner 10001, mode 0400) and to `API_INGEST_TOKEN` in
+   `firmware/include/config.h`.
 3. Merge [`deploy/compose.service.yaml`](deploy/compose.service.yaml) into `mcp-hosting`, and
-   add the tunnel route `scale.<DOMAIN>` → `scale:8000`.
-4. Run `docker compose run --rm scale auth init`, then `docker compose up -d scale`.
+   add the tunnel route `scale.<DOMAIN>` → HTTP `scale:8000`.
+4. `docker compose build scale`, then `docker compose run --rm scale auth init` (interactive:
+   `ssh -t`), then `docker compose up -d scale`.
 5. Add the connector `https://scale.<DOMAIN>/mcp` in claude.ai.
-6. Make sure Cloudflare's Bot Fight Mode or WAF rules don't challenge `POST /api/shots`, since
-   the ESP32 can't solve a challenge.
+6. Check that Cloudflare lets the bridge through: `POST /api/shots` without a token must get
+   401 from the server, not a 403 challenge (Bot Fight Mode or WAF), since the ESP32 can't solve
+   one.
+
+Update with `git -C src/espresso-scale pull && docker compose up -d --build scale`.
+
+If the bridge was flashed before the tunnel route existed, the local router may cache the
+hostname as non-existent for up to 30 minutes (Cloudflare's negative TTL). Shots wait in the
+queue on flash and upload once it resolves.

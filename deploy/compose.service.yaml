@@ -1,4 +1,4 @@
-# To merge into mcp-hosting/compose.yaml when the scale has arrived (not deployed yet).
+# The `scale` service block in mcp-hosting/compose.yaml (deployed 2026-11-30).
 # Reuses the lamarzocco_credentials secret for matching shots with the machine.
 #
 # Server layout additions (/srv/mcp):
