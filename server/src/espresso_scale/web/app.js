@@ -370,10 +370,14 @@ function renderList() {
 function card(shot) {
   const v = verdict(shot);
   const selected = state.selected.has(shot.id);
-  const sub = [ratio(shot), unit(shot.flow_duration_s, "s", 0)].filter(Boolean).join(" · ");
+  // The verdict shows only as the curve's colour here; the line below tells something about the
+  // shot instead: the first line of its notes, or else its ratio.
+  const note = (shot.notes || "").split("\n")[0].trim();
+  const sub = note || ratio(shot);
   return el("a", {
     class: `card${selected ? " selected" : ""}`, href: `#shot-${shot.id}`,
     "aria-pressed": state.comparing ? String(selected) : null,
+    "aria-label": v ? `${clock(shot.started_at)}, ${unit(shot.yield_g, "g")}, ${v.text}` : null,
     onclick: (event) => {
       if (!state.comparing) return;
       event.preventDefault();
@@ -385,9 +389,10 @@ function card(shot) {
   spark(shot.thumb, v),
   el("div", { class: "mid" },
     el("span", { class: "when num", text: `${clock(shot.started_at)} · ${shot.bean || "Ingen bønne"}` }),
-    el("span", { class: "sub num" }, sub, v ? " · " : null, verdictNode(shot))),
+    sub ? el("span", { class: `sub${note ? " note" : " num"}`, text: sub }) : null),
   el("div", { class: "right num" },
-    el("span", { class: "yield" }, num(shot.yield_g), el("small", { text: "g" }))));
+    el("span", { class: "yield" }, num(shot.yield_g), el("small", { text: "g" })),
+    el("span", { class: "time", text: unit(shot.flow_duration_s, "s", 0) })));
 }
 
 function toggleSelected(id) {

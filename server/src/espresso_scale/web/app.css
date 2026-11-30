@@ -98,6 +98,7 @@ main {
 .card .when { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .sub { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
+.card .sub.note { font-style: italic; }
 .card .right { text-align: right; display: grid; gap: 1px; }
 .card .yield { font: 650 21px/1.15 var(--round); letter-spacing: -.01em; }
 .card .yield small { font-size: 13px; color: var(--muted); font-weight: 500; margin-left: 2px; }
