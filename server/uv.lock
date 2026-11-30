@@ -591,7 +591,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "lamarzocco-mcp", url = "https://github.com/EmilbMadsen/lamarzocco-mcp/archive/0f7b377f99b826b281aa1f5a36f813b484070aa1.tar.gz" },
+    { name = "lamarzocco-mcp", specifier = ">=0.1.1,<0.2" },
     { name = "mcp", specifier = ">=2.3.0,<3" },
     { name = "mcp-owner-auth", specifier = ">=0.1.1,<0.2" },
     { name = "pydantic", specifier = ">=2.12" },
@@ -864,25 +864,18 @@ wheels = [
 
 [[package]]
 name = "lamarzocco-mcp"
-version = "0.1.0"
-source = { url = "https://github.com/EmilbMadsen/lamarzocco-mcp/archive/0f7b377f99b826b281aa1f5a36f813b484070aa1.tar.gz" }
+version = "0.1.1"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "keyring" },
     { name = "mcp" },
     { name = "pylamarzocco" },
     { name = "python-dotenv" },
 ]
-sdist = { hash = "sha256:f6cdfce17ab673ef739e79843fdab1256aa91285506f32e09562f4eaeb2366ee" }
-
-[package.metadata]
-requires-dist = [
-    { name = "keyring", specifier = ">=25.7.0" },
-    { name = "mcp", specifier = ">=2.3.0" },
-    { name = "mcp-owner-auth", marker = "extra == 'remote'", specifier = ">=0.1.1" },
-    { name = "pylamarzocco", specifier = ">=2.5,<2.6" },
-    { name = "python-dotenv", specifier = ">=1.2.4" },
+sdist = { url = "https://files.pythonhosted.org/packages/03/c5/dc0ded2861548966eb91948c1e5404c6aaf16e84952640d9d5f8141c2d5e/lamarzocco_mcp-0.1.1.tar.gz", hash = "sha256:1137773390c44ba53613a04123c4491a5841875d3dc8fae0389ca14c296ce2fc", size = 18805, upload-time = "2026-11-30T11:43:42.737Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d4/d7/55d147f522317e9ef31cbafc21e28932d300d8fae7d622b4169720ae5d86/lamarzocco_mcp-0.1.1-py3-none-any.whl", hash = "sha256:ed60a2b61e42f5cdac86c480f5d31bd7ee280078f2ed791d627bab81eabca8c2", size = 22433, upload-time = "2026-11-30T11:43:41.567Z" },
 ]
-provides-extras = ["remote"]
 
 [[package]]
 name = "librt"
