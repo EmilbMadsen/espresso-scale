@@ -1,6 +1,8 @@
-"""PlatformIO pre-script for env:atoms3-ota: OTA password and host from include/config.h.
+"""PlatformIO post-script for env:atoms3-ota: OTA password and host from include/config.h.
 
-The password stays in the git-ignored config.h instead of platformio.ini.
+The password stays in the git-ignored config.h instead of platformio.ini. It runs as a post
+script because the espressif32 platform sets the espota flags itself; this then adds --auth and
+drops --debug, which would print the password in the upload log.
 """
 
 import re
@@ -20,7 +22,9 @@ def define(name):
 password = define("OTA_PASSWORD")
 if not password:
     raise SystemExit("OTA_PASSWORD is missing from include/config.h (see config.example.h).")
-env.Append(UPLOAD_FLAGS=["--auth=" + password])  # type: ignore[name-defined]  # noqa: F821
+flags = [f for f in env.get("UPLOADERFLAGS", []) if f != "--debug"]  # type: ignore[name-defined]  # noqa: F821
+env.Replace(UPLOADERFLAGS=flags + ["--auth=" + password])  # type: ignore[name-defined]  # noqa: F821
+
 host = define("OTA_HOSTNAME")
 # Only replace the default from platformio.ini, not an address given with --upload-port.
 if host and env.subst("$UPLOAD_PORT") == "espresso-scale.local":  # type: ignore[name-defined]  # noqa: F821
