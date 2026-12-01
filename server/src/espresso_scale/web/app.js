@@ -360,9 +360,10 @@ function renderList(animate = true) {
 
 function card(shot) {
   const selected = state.selected.has(shot.id);
-  // The line under time and bean: the first line of the notes, or else the ratio.
+  // The line under time and coffee: the grind, then the first line of the notes or the ratio.
   const note = (shot.notes || "").split("\n")[0].trim();
-  const sub = note || ratio(shot);
+  const rest = note ? el("em", { text: note }) : ratio(shot);
+  const grind = shot.grind ? `kværn ${shot.grind}` : null;
   const time = shotTime(shot);
   return el("a", {
     class: `card${selected ? " selected" : ""}`, href: `#shot-${shot.id}`,
@@ -377,8 +378,8 @@ function card(shot) {
   },
   spark(shot.thumb),
   el("div", { class: "mid" },
-    el("span", { class: "when num", text: `${clock(shot.started_at)} · ${shot.bean || "Ingen bønne"}` }),
-    sub ? el("span", { class: `sub${note ? " note" : " num"}`, text: sub }) : null),
+    el("span", { class: "when num", text: `${clock(shot.started_at)} · ${shot.coffee || "Ingen kaffe"}` }),
+    grind || rest ? el("span", { class: "sub num" }, grind, grind && rest ? " · " : null, rest) : null),
   el("div", { class: "right num" },
     el("span", { class: "yield" }, num(shot.yield_g), el("small", { text: "g" })),
     el("span", { class: `time${time.fromScale ? " scale" : ""}`, text: time.text })));
@@ -432,7 +433,9 @@ function hero(shot) {
       el("span", { class: "yield num" }, num(shot.yield_g), el("small", { text: "g" })),
       el("div", { class: "side" }, from)),
     el("div", { class: "meta num" },
-      shot.bean ? el("b", { text: shot.bean }) : "Ingen bønne",
+      shot.coffee ? el("b", { text: shot.coffee }) : "Ingen kaffe",
+      shot.roaster ? ` · ${shot.roaster}` : null,
+      shot.grind ? ` · kværn ${shot.grind}` : null,
       ` · ${shotTime(shot, 1).text}`));
 }
 
@@ -493,17 +496,54 @@ function machineLine(shot) {
     }), status);
 }
 
-function notesForm(shot) {
-  const beans = [...new Set((state.shots || []).map((s) => s.bean).filter(Boolean))];
-  const status = el("span", { class: "status", role: "status" });
-  const dose = el("input", {
-    id: "dose", name: "dose", inputmode: "decimal", autocomplete: "off", placeholder: "18,0",
-    value: shot.dose_g == null ? "" : num(shot.dose_g),
+/**
+ * A field whose grey placeholder is "som sidst": nothing is saved from it as it stands, but
+ * touching the field turns it into the real value, ready to edit instead of typing over.
+ */
+function hinted(input, hint) {
+  const set = (value) => {
+    input.placeholder = value == null ? "" : value;
+    input.dataset.hint = value == null ? "" : value;
+  };
+  set(hint);
+  input.addEventListener("focus", () => {
+    if (input.value !== "" || !input.dataset.hint) return;
+    input.value = input.dataset.hint;
+    input.dispatchEvent(new Event("input"));
+    // Caret at the end, after the browser has placed it where the tap was.
+    requestAnimationFrame(() => input.setSelectionRange(input.value.length, input.value.length));
   });
-  const bean = el("input", { id: "bean", name: "bean", list: "beans", autocomplete: "off", maxlength: 200, placeholder: "Kenya Kiambu", value: shot.bean || "" });
-  const notes = el("textarea", { id: "notes", name: "notes", maxlength: 2000, placeholder: "Smag, kværnning, hvad du vil prøve næste gang" });
+  return set;
+}
+
+function notesForm(shot) {
+  const hints = shot.hints || {};
+  const prev = hints.previous || {};
+  const grindByCoffee = hints.grind_by_coffee || {};
+  const roasterByCoffee = hints.roaster_by_coffee || {};
+  const status = el("span", { class: "status", role: "status" });
+  const field = (id, attrs) => el("input", { id, name: id, autocomplete: "off", autocapitalize: "words", ...attrs });
+  const roaster = field("roaster", { list: "roasters", maxlength: 200, value: shot.roaster || "" });
+  const coffee = field("coffee", { list: "coffees", maxlength: 200, value: shot.coffee || "" });
+  const grind = field("grind", { inputmode: "decimal", maxlength: 40, autocapitalize: "off", value: shot.grind || "" });
+  const dose = field("dose", { inputmode: "decimal", value: shot.dose_g == null ? "" : num(shot.dose_g) });
+  hinted(coffee, prev.coffee);
+  hinted(dose, prev.dose_g == null ? null : num(prev.dose_g));
+  const setGrindHint = hinted(grind, null);
+  const setRoasterHint = hinted(roaster, prev.roaster);
+  // Grind follows the coffee: the last grind used for the coffee in the field (or its hint).
+  // A known coffee also suggests its roaster.
+  const follow = () => {
+    const name = coffee.value.trim() || coffee.dataset.hint;
+    setGrindHint(grindByCoffee[name]);
+    setRoasterHint(roasterByCoffee[name] || prev.roaster);
+  };
+  coffee.addEventListener("input", follow);
+  follow();
+  const notes = el("textarea", { id: "notes", name: "notes", maxlength: 2000, placeholder: "Smag, hvad du vil prøve næste gang" });
   notes.value = shot.notes || "";
   const save = el("button", { class: "primary", type: "submit", text: "Gem" });
+  const label = (input, text) => el("label", { for: input.id }, text, input);
   return el("form", {
     class: "notes",
     onsubmit: async (event) => {
@@ -520,7 +560,10 @@ function notesForm(shot) {
         const updated = await api(`shots/${shot.id}`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ dose_g: doseValue, bean: bean.value, notes: notes.value }),
+          body: JSON.stringify({
+            roaster: roaster.value, coffee: coffee.value, grind: grind.value,
+            dose_g: doseValue, notes: notes.value,
+          }),
         });
         if (state.shots) {
           const i = state.shots.findIndex((s) => s.id === shot.id);
@@ -536,11 +579,11 @@ function notesForm(shot) {
       save.disabled = false;
     },
   },
-  el("div", { class: "row" },
-    el("label", { for: "dose" }, "Dosis (g)", dose),
-    el("label", { for: "bean" }, "Bønne", bean)),
-  el("datalist", { id: "beans" }, beans.map((b) => el("option", { value: b }))),
-  el("label", { for: "notes" }, "Noter", notes),
+  el("div", { class: "row" }, label(roaster, "Risteri"), label(coffee, "Kaffe")),
+  el("div", { class: "row" }, label(grind, "Kværn"), label(dose, "Dosis (g)")),
+  el("datalist", { id: "roasters" }, (hints.roasters || []).map((v) => el("option", { value: v }))),
+  el("datalist", { id: "coffees" }, (hints.coffees || []).map((v) => el("option", { value: v }))),
+  label(notes, "Noter"),
   el("div", { class: "actions" }, save, status));
 }
 
@@ -591,7 +634,8 @@ async function showCompare(ids) {
       row("Ratio", (s) => ratio(s) || "–"),
       row("Hovedflow", (s) => unit(s.main_flow_gps, "g/s")),
       row("Pumpe → dråbe", (s) => unit(s.machine && s.machine.pump_to_first_drops_s, "s")),
-      row("Bønne", (s) => s.bean || "–", "wrap")));
+      row("Kværn", (s) => s.grind || "–"),
+      row("Kaffe", (s) => s.coffee || "–", "wrap")));
   render(
     chart({ series, flow: true }),
     el("div", { class: "legend" },

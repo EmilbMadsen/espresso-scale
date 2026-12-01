@@ -95,7 +95,6 @@ main {
 .card .when { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .sub { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
-.card .sub.note { font-style: italic; }
 .card .right { text-align: right; display: grid; gap: 1px; }
 .card .yield { font: 650 21px/1.15 var(--round); letter-spacing: -.01em; }
 .card .yield small { font-size: 13px; color: var(--muted); font-weight: 500; margin-left: 2px; }
@@ -177,11 +176,13 @@ main {
   letter-spacing: .02em; }
 .notes { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
   padding: 14px; display: grid; gap: 12px; }
-.notes .row { display: grid; grid-template-columns: 1fr 2fr; gap: 12px; }
+.notes .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .notes label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); min-width: 0; }
 .notes input, .notes textarea { width: 100%; border: 1px solid var(--line); border-radius: 10px;
   background: var(--bg); padding: 10px 11px; font-size: 16px; min-width: 0; }
 .notes textarea { min-height: 84px; resize: vertical; }
+/* Grey "som sidst" values: clearly lighter than what is actually set. */
+.notes ::placeholder { color: var(--muted); opacity: .7; }
 .notes .actions { display: flex; align-items: center; gap: 12px; }
 .status { font-size: 14px; color: var(--muted); }
 .delete { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px;
@@ -206,7 +207,6 @@ body.comparing { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 84px); 
   .card .spark { width: 52px; }
   .hero .yield { font-size: 54px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .notes .row { grid-template-columns: 1fr; }
 }
 
 .legend a { text-decoration: none; color: var(--fg); }

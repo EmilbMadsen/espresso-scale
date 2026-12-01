@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from pathlib import Path
@@ -34,7 +35,9 @@ CREATE TABLE IF NOT EXISTS shots (
     pump_to_drops_s       REAL,               -- pump start -> first drops on the scale
     -- annotations
     dose_g                REAL,
-    bean                  TEXT,
+    roaster               TEXT,
+    coffee                TEXT,
+    grind                 TEXT,               -- grinder setting as written, e.g. "8,3"
     notes                 TEXT,
     UNIQUE (device, started_at_ms)
 );
@@ -51,7 +54,22 @@ METRIC_COLUMNS = (
     "main_flow_gps",
     "peak_flow_gps",
 )
-ANNOTATION_COLUMNS = ("dose_g", "bean", "notes")
+ANNOTATION_COLUMNS = ("dose_g", "roaster", "coffee", "grind", "notes")
+
+SCHEMA_VERSION = 1
+# Before version 1 the grind setting was written first in the notes: "Kværn 8,3. Sour".
+_GRIND_IN_NOTES = re.compile(r"^\s*kværn(?:ing)?\s*:?\s*(\d+(?:[.,]\d+)?)\s*[.,;:-]?\s*", re.I)
+
+
+def split_grind_from_notes(notes: str | None) -> tuple[str | None, str | None]:
+    """("Kværn 8,2. Ikke bitter") -> ("8,2", "Ikke bitter"); notes without it are unchanged."""
+    if not notes:
+        return None, notes
+    found = _GRIND_IN_NOTES.match(notes)
+    if found is None:
+        return None, notes
+    rest = notes[found.end() :].strip()
+    return found.group(1), rest or None
 
 
 class Database:
@@ -62,6 +80,32 @@ class Database:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.executescript(SCHEMA)
+            self._migrate()
+
+    def _migrate(self) -> None:
+        """Bring an older shots.db up to SCHEMA_VERSION. A new database is already there."""
+        version = self._conn.execute("PRAGMA user_version").fetchone()[0]
+        if version >= SCHEMA_VERSION:
+            return
+        cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(shots)")}
+        self._conn.execute("BEGIN")
+        for name in ("roaster", "coffee", "grind"):
+            if name not in cols:
+                self._conn.execute(f"ALTER TABLE shots ADD COLUMN {name} TEXT")
+        if "bean" in cols:  # one free-text field became roaster + coffee: keep it as the coffee
+            self._conn.execute(
+                "UPDATE shots SET coffee = bean WHERE coffee IS NULL AND bean IS NOT NULL"
+            )
+        for row in self._conn.execute(
+            "SELECT id, notes FROM shots WHERE grind IS NULL AND notes IS NOT NULL"
+        ).fetchall():
+            grind, notes = split_grind_from_notes(row["notes"])
+            if grind is not None:
+                self._conn.execute(
+                    "UPDATE shots SET grind = ?, notes = ? WHERE id = ?", (grind, notes, row["id"])
+                )
+        self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        self._conn.execute("COMMIT")
 
     def close(self) -> None:
         self._conn.close()
@@ -137,6 +181,47 @@ class Database:
             except sqlite3.IntegrityError:  # that machine shot is already taken
                 return False
             return cur.rowcount == 1
+
+    def annotation_hints(self, before_ms: int) -> dict[str, Any]:
+        """What the notes form offers as "som sidst" for a shot started at before_ms.
+
+        previous: the latest roaster, coffee and dose set on an earlier shot (each on its own).
+        grind_by_coffee: the latest grind per coffee on earlier shots.
+        roaster_by_coffee, roasters, coffees: for suggestions while typing (all shots).
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT started_at_ms, roaster, coffee, grind, dose_g FROM shots "
+                "WHERE roaster IS NOT NULL OR coffee IS NOT NULL OR grind IS NOT NULL "
+                "OR dose_g IS NOT NULL ORDER BY started_at_ms DESC LIMIT 2000"
+            ).fetchall()
+        previous: dict[str, Any] = {"roaster": None, "coffee": None, "dose_g": None}
+        grind_by_coffee: dict[str, str] = {}
+        roaster_by_coffee: dict[str, str] = {}
+        roasters: list[str] = []
+        coffees: list[str] = []
+        for r in rows:  # newest first
+            coffee, roaster = r["coffee"], r["roaster"]
+            if coffee and roaster:
+                roaster_by_coffee.setdefault(coffee, roaster)
+            if roaster and roaster not in roasters:
+                roasters.append(roaster)
+            if coffee and coffee not in coffees:
+                coffees.append(coffee)
+            if r["started_at_ms"] >= before_ms:
+                continue
+            for name in previous:
+                if previous[name] is None:
+                    previous[name] = r[name]
+            if coffee and r["grind"]:
+                grind_by_coffee.setdefault(coffee, r["grind"])
+        return {
+            "previous": previous,
+            "grind_by_coffee": grind_by_coffee,
+            "roaster_by_coffee": roaster_by_coffee,
+            "roasters": roasters,
+            "coffees": coffees,
+        }
 
     def delete_unmatched(self, shot_id: int) -> bool:
         """Delete a shot unless it is matched with a machine shot. True if it was deleted.

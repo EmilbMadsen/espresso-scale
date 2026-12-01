@@ -116,8 +116,9 @@ rotate-client`, the same as the other servers.
 ### Web app
 
 `/app` is a page for the phone: recent shots with their curves, one shot in detail with its
-metrics and the matched machine shot, dose/bean/notes, and up to four curves on top of each
-other. Times in the list are the machine's pump time once a shot is matched. The list fetches
+metrics and the matched machine shot, roaster/coffee/grind/dose/notes, and up to four curves on
+top of each other. Empty fields show the last value in grey (the grind is the last one for that
+coffee); tapping a field fills it in, and only filled-in fields are saved. Times in the list are the machine's pump time once a shot is matched. The list fetches
 new shots every 30 s and when the app comes back to the foreground. A shot can be deleted until
 it is matched with a machine shot. It can be added to the home screen.
 

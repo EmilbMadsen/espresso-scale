@@ -87,7 +87,7 @@ def auth_config(directory: Path) -> OwnerAuthConfig:
         app_name=APP_NAME,
         command=COMMAND,
         scope="espresso-scale:use",
-        consent="access to your espresso shots from the scale (read them and add dose, bean "
+        consent="access to your espresso shots from the scale (read them and add dose, coffee "
         "and notes)",
     )
 

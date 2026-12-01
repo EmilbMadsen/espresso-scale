@@ -172,11 +172,14 @@ def test_rejects_bad_payloads(client: TestClient) -> None:
 
 def test_annotate_and_ratio(client: TestClient) -> None:
     shot_id = ingest(client, shot_payload(now_ms() - 60_000)).json()["id"]
-    shot = call(client, "annotate_shot", shot_id=shot_id, dose_g=18, bean="Kenya AA")
+    shot = call(
+        client, "annotate_shot", shot_id=shot_id, dose_g=18, roaster="La Cabra", coffee="Kenya AA"
+    )
     assert shot["ratio"] == pytest.approx(34.1 / 18, abs=0.02)
-    assert shot["bean"] == "Kenya AA"
-    shot = call(client, "annotate_shot", shot_id=shot_id, notes="sour")
-    assert (shot["bean"], shot["notes"]) == ("Kenya AA", "sour")  # untouched fields stay
+    assert (shot["roaster"], shot["coffee"]) == ("La Cabra", "Kenya AA")
+    shot = call(client, "annotate_shot", shot_id=shot_id, grind="8,3", notes="sour")
+    # untouched fields stay
+    assert (shot["coffee"], shot["grind"], shot["notes"]) == ("Kenya AA", "8,3", "sour")
     assert "No shot" in call(client, "annotate_shot", shot_id=999, notes="x")["error"]
 
 

@@ -23,8 +23,9 @@ INSTRUCTIONS = (
     "first_drops_at is when 0.5 g had reached the cup; flow_duration_s runs from first drops "
     "to the end of the flow. main_flow_gps is the flow between 10 % and 90 % of the yield. "
     "machine.extraction_seconds is pump time measured by the machine; "
-    "machine.pump_to_first_drops_s is the time from pump start to first drops. Dose, bean and "
-    "notes are only known when someone has set them with annotate_shot."
+    "machine.pump_to_first_drops_s is the time from pump start to first drops. dose_g, roaster, "
+    'coffee, grind (the grinder setting as written, e.g. "8,3") and notes are only known '
+    "when someone has set them with annotate_shot or in the web app."
 )
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -133,16 +134,32 @@ def build_server(
     async def annotate_shot(
         shot_id: int,
         dose_g: Annotated[float | None, Field(gt=0, lt=100, description="Dry dose in g.")] = None,
-        bean: Annotated[str | None, Field(max_length=200)] = None,
-        notes: Annotated[str | None, Field(max_length=2000)] = None,
+        roaster: Annotated[
+            str | None, Field(max_length=200, description="Who roasted it, e.g. La Cabra.")
+        ] = None,
+        coffee: Annotated[
+            str | None, Field(max_length=200, description="The coffee's name, e.g. Bekele Honey.")
+        ] = None,
+        grind: Annotated[
+            str | None,
+            Field(max_length=40, description='Grinder setting as the user writes it, e.g. "8,3".'),
+        ] = None,
+        notes: Annotated[
+            str | None, Field(max_length=2000, description="Taste and other notes, not the grind.")
+        ] = None,
     ) -> dict[str, Any]:
-        """Set dose, bean and/or notes on a shot. Only the fields given are changed."""
+        """Set dose, roaster, coffee, grind and/or notes on a shot. Only fields given change."""
         row_or_error(shot_id)
-        fields = {
-            k: v for k, v in (("dose_g", dose_g), ("bean", bean), ("notes", notes)) if v is not None
+        given = {
+            "dose_g": dose_g,
+            "roaster": roaster,
+            "coffee": coffee,
+            "grind": grind,
+            "notes": notes,
         }
+        fields = {k: v for k, v in given.items() if v is not None}
         if not fields:
-            raise ToolError("Give at least one of dose_g, bean, notes.")
+            raise ToolError("Give at least one of dose_g, roaster, coffee, grind, notes.")
         db.annotate(shot_id, fields)
         return present(row_or_error(shot_id), tz)
 

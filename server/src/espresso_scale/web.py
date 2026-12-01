@@ -6,8 +6,8 @@ configuration does not expose the shots. Without Access settings the app is not 
 
 GET   /app                      the page (and its static files)
 GET   /app/api/shots            recent shots with a small weight curve each (?limit, ?before_id)
-GET   /app/api/shots/{id}       one shot with its full curves
-PATCH /app/api/shots/{id}       set or clear dose_g, bean, notes
+GET   /app/api/shots/{id}       one shot with its full curves and "som sidst" hints
+PATCH /app/api/shots/{id}       set or clear dose_g, roaster, coffee, grind, notes
 DELETE /app/api/shots/{id}      delete a shot that isn't matched with a machine shot
 POST  /app/api/match            match unmatched shots with the machine now
 """
@@ -117,7 +117,9 @@ class Annotation(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     dose_g: float | None = Field(default=None, gt=0, lt=100)
-    bean: str | None = Field(default=None, max_length=200)
+    roaster: str | None = Field(default=None, max_length=200)
+    coffee: str | None = Field(default=None, max_length=200)
+    grind: str | None = Field(default=None, max_length=40)
     notes: str | None = Field(default=None, max_length=2000)
 
 
@@ -205,7 +207,8 @@ def web_routes(
         row = db.get(request.path_params["shot_id"])
         if row is None:
             return _error("No such shot.", 404)
-        return _json({**present(row, tz), "curve": curve(row, 0.2)})
+        hints = db.annotation_hints(int(row["started_at_ms"]))
+        return _json({**present(row, tz), "curve": curve(row, 0.2), "hints": hints})
 
     async def patch_shot(request: Request) -> Response:
         shot_id = request.path_params["shot_id"]

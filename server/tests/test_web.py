@@ -133,24 +133,65 @@ def test_annotate(web: TestClient) -> None:
     ingest(web, shot_payload(now_ms() - 60_000))
     url = "/app/api/shots/1"
 
-    r = web.patch(url, json={"dose_g": 18, "bean": " Kenya "}, headers=auth())
+    r = web.patch(url, json={"dose_g": 18, "coffee": " Kenya "}, headers=auth())
     assert r.status_code == 403  # no Origin: refused as cross-site
 
-    r = web.patch(url, json={"dose_g": 18, "bean": " Kenya "}, headers={**auth(), **ORIGIN})
+    body = {"dose_g": 18, "roaster": "La Cabra", "coffee": " Kenya ", "grind": "8,3"}
+    r = web.patch(url, json=body, headers={**auth(), **ORIGIN})
     assert r.status_code == 200
-    assert (r.json()["dose_g"], r.json()["bean"], r.json()["ratio"]) == (18, "Kenya", 1.9)
+    got = r.json()
+    assert (got["dose_g"], got["roaster"], got["coffee"], got["grind"], got["ratio"]) == (
+        18,
+        "La Cabra",
+        "Kenya",
+        "8,3",
+        1.9,
+    )
 
     r = web.patch(url, json={"notes": "God"}, headers={**auth(), **ORIGIN})
-    assert (r.json()["bean"], r.json()["notes"]) == ("Kenya", "God")  # bean left alone
+    assert (r.json()["coffee"], r.json()["notes"]) == ("Kenya", "God")  # coffee left alone
 
-    r = web.patch(url, json={"bean": "", "dose_g": None}, headers={**auth(), **ORIGIN})
-    assert (r.json()["bean"], r.json()["dose_g"], r.json()["notes"]) == (None, None, "God")
+    r = web.patch(url, json={"coffee": "", "dose_g": None}, headers={**auth(), **ORIGIN})
+    assert (r.json()["coffee"], r.json()["dose_g"], r.json()["notes"]) == (None, None, "God")
 
-    for body in ({"dose_g": 0}, {"dose_g": 150}, {"bean": "x" * 201}, {"rating": 5}):
-        assert web.patch(url, json=body, headers={**auth(), **ORIGIN}).status_code == 422
+    bad = (
+        {"dose_g": 0},
+        {"dose_g": 150},
+        {"coffee": "x" * 201},
+        {"grind": "x" * 41},
+        {"bean": "x"},
+    )
+    for invalid in bad:
+        assert web.patch(url, json=invalid, headers={**auth(), **ORIGIN}).status_code == 422
     r = web.patch(url, content=b"bean=x", headers={**auth(), **ORIGIN})
     assert r.status_code == 415
     assert web.patch("/app/api/shots/99", json={}, headers={**auth(), **ORIGIN}).status_code == 404
+
+
+def test_hints_offer_the_last_values(web: TestClient) -> None:
+    base = now_ms() - 600_000
+    for i in range(4):
+        ingest(web, shot_payload(base + i * 60_000))
+
+    def patch(shot_id: int, **body: Any) -> None:
+        url = f"/app/api/shots/{shot_id}"
+        assert web.patch(url, json=body, headers={**auth(), **ORIGIN}).status_code == 200
+
+    patch(1, roaster="La Cabra", coffee="Bekele", grind="8,3", dose_g=18)
+    patch(2, roaster="April", coffee="Beriti", grind="5")
+    patch(3, coffee="Bekele", grind="8,1")
+
+    hints = web.get("/app/api/shots/4", headers=auth()).json()["hints"]
+    # Each field on its own: shot 3 has no roaster or dose, so those come from earlier shots.
+    assert hints["previous"] == {"roaster": "April", "coffee": "Bekele", "dose_g": 18}
+    assert hints["grind_by_coffee"] == {"Bekele": "8,1", "Beriti": "5"}
+    assert hints["roaster_by_coffee"] == {"Bekele": "La Cabra", "Beriti": "April"}
+    assert hints["roasters"] == ["April", "La Cabra"]
+
+    # An older shot gets what came before it, not what came after.
+    first = web.get("/app/api/shots/2", headers=auth()).json()["hints"]
+    assert first["previous"] == {"roaster": "La Cabra", "coffee": "Bekele", "dose_g": 18}
+    assert first["grind_by_coffee"] == {"Bekele": "8,3"}
 
 
 def test_match_endpoint(web: TestClient) -> None:
