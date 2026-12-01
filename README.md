@@ -117,7 +117,9 @@ rotate-client`, the same as the other servers.
 
 `/app` is a page for the phone: recent shots with their curves, one shot in detail with its
 metrics and the matched machine shot, dose/bean/notes, and up to four curves on top of each
-other. It can be added to the home screen.
+other. Times in the list are the machine's pump time once a shot is matched. The list fetches
+new shots every 30 s and when the app comes back to the foreground. A shot can be deleted until
+it is matched with a machine shot. It can be added to the home screen.
 
 It sits behind Cloudflare Access, and the server checks the Access JWT on every request too, so
 a gap in the Access setup doesn't expose the shots. Without both `ACCESS_` variables the web app

@@ -8,6 +8,7 @@ GET   /app                      the page (and its static files)
 GET   /app/api/shots            recent shots with a small weight curve each (?limit, ?before_id)
 GET   /app/api/shots/{id}       one shot with its full curves
 PATCH /app/api/shots/{id}       set or clear dose_g, bean, notes
+DELETE /app/api/shots/{id}      delete a shot that isn't matched with a machine shot
 POST  /app/api/match            match unmatched shots with the machine now
 """
 
@@ -229,6 +230,15 @@ def web_routes(
         db.annotate(shot_id, fields)
         return _json(present(db.get(shot_id), tz))
 
+    async def delete_shot(request: Request) -> Response:
+        shot_id = request.path_params["shot_id"]
+        if db.delete_unmatched(shot_id):
+            _LOGGER.info("web app: deleted shot %d", shot_id)
+            return Response(status_code=204, headers={"Cache-Control": "no-store"})
+        if db.get(shot_id) is None:
+            return _error("No such shot.", 404)
+        return _error("This shot is matched with a machine shot and can't be deleted.", 409)
+
     async def match(_: Request) -> Response:
         return _json({"matched": await match_now()})
 
@@ -244,6 +254,7 @@ def web_routes(
                 Route("/api/shots", guarded(list_shots), methods=["GET"]),
                 Route("/api/shots/{shot_id:int}", guarded(get_shot), methods=["GET"]),
                 Route("/api/shots/{shot_id:int}", guarded(patch_shot), methods=["PATCH"]),
+                Route("/api/shots/{shot_id:int}", guarded(delete_shot), methods=["DELETE"]),
                 Route("/api/match", guarded(match), methods=["POST"]),
                 Route("/{name}", guarded(static), methods=["GET"]),
             ],

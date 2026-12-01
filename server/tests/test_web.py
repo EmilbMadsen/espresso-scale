@@ -51,7 +51,9 @@ def auth(token: str | None = None) -> dict[str, str]:
     return {"Cf-Access-Jwt-Assertion": token or access_token()}
 
 
-def build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, web: Any) -> Iterator[TestClient]:
+def build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, web: Any, machine: FakeMachine | None = None
+) -> Iterator[TestClient]:
     monkeypatch.setattr(app_module, "MATCH_DELAY_S", 3600.0)
     bearer = tmp_path / "bearer"
     bearer.write_text("static-mcp-token-0123456789abcdef-0123456789")
@@ -64,7 +66,7 @@ def build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, web: Any) -> Iterator
         static_bearer_file=bearer,
     )
     settings = Settings(state_dir=tmp_path, ingest_token=INGEST, auth=config, web=web)
-    with TestClient(create_app(settings, FakeMachine()), base_url=PUBLIC) as c:
+    with TestClient(create_app(settings, machine or FakeMachine()), base_url=PUBLIC) as c:
         yield c
 
 
@@ -155,6 +157,25 @@ def test_match_endpoint(web: TestClient) -> None:
     assert web.post("/app/api/match", headers=auth()).status_code == 403
     r = web.post("/app/api/match", headers={**auth(), **ORIGIN})
     assert r.status_code == 200 and r.json() == {"matched": 0}
+
+
+def test_delete_only_unmatched_shots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    machine = FakeMachine()
+    access = CloudflareAccess(TEAM, AUD, jwks_client=FakeKeys())
+    for web in build(tmp_path, monkeypatch, access, machine):
+        started = now_ms() - 120_000
+        ingest(web, shot_payload(started))
+        ingest(web, shot_payload(started + 60_000))
+        machine.shots = [{"time": started + 20_000 - 1500, "extractionSeconds": 19.0}]
+        assert web.post("/app/api/match", headers={**auth(), **ORIGIN}).json() == {"matched": 1}
+
+        assert web.delete("/app/api/shots/2", headers=auth()).status_code == 403  # no Origin
+        r = web.delete("/app/api/shots/1", headers={**auth(), **ORIGIN})
+        assert r.status_code == 409  # matched with the machine: kept
+        assert web.delete("/app/api/shots/2", headers={**auth(), **ORIGIN}).status_code == 204
+        assert web.delete("/app/api/shots/2", headers={**auth(), **ORIGIN}).status_code == 404
+        shots = web.get("/app/api/shots", headers=auth()).json()["shots"]
+        assert [s["id"] for s in shots] == [1]
 
 
 def test_upload_does_not_need_access(web: TestClient) -> None:

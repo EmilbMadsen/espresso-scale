@@ -138,6 +138,17 @@ class Database:
                 return False
             return cur.rowcount == 1
 
+    def delete_unmatched(self, shot_id: int) -> bool:
+        """Delete a shot unless it is matched with a machine shot. True if it was deleted.
+
+        One statement, so a match landing at the same moment wins and nothing half-happens.
+        """
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM shots WHERE id = ? AND machine_time_ms IS NULL", (shot_id,)
+            )
+            return cur.rowcount == 1
+
     def annotate(self, shot_id: int, fields: dict[str, Any]) -> bool:
         if not fields:
             return self.get(shot_id) is not None

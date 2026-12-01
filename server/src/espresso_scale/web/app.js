@@ -8,6 +8,8 @@ const SVG = "http://www.w3.org/2000/svg";
 const COLORS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)"];
 // The list's curves share one time axis this long (or longer), so a fast shot looks fast.
 const SPARK_SECONDS = 38;
+// The list fetches new shots this often while it is on screen, and whenever the app comes back.
+const REFRESH_MS = 30_000;
 
 const state = { shots: null, more: false, comparing: false, selected: new Set() };
 const $ = (id) => document.getElementById(id);
@@ -123,6 +125,19 @@ function render(...nodes) {
   view.replaceChildren(...nodes);
   void view.offsetWidth; // restart the entrance animation
   view.classList.add("view-in");
+}
+
+// Swap in new content without the entrance animation (a background refresh).
+function rerender(...nodes) {
+  $("view").replaceChildren(...nodes);
+}
+
+// Shot time: the machine's pump time once matched, else the scale's flow time (marked as such).
+const machineSeconds = (shot) => (shot.machine ? shot.machine.extraction_seconds : null);
+function shotTime(shot, digits = 0) {
+  const machine = machineSeconds(shot);
+  if (machine != null) return { text: unit(machine, "s", digits), fromScale: false };
+  return { text: `${unit(shot.flow_duration_s, "s", digits)} vægt`, fromScale: true };
 }
 
 function showError(err) {
@@ -265,21 +280,50 @@ async function showList() {
   if (!state.shots) {
     render(el("p", { class: "empty", text: "Henter shots…" }));
     await loadShots();
+    renderList();
+    return;
   }
   renderList();
+  refreshList(); // a shot may have arrived or been matched while you were away
+}
+
+const onList = () => !location.hash && state.shots;
+let refreshing = false;
+
+/** Fetch the newest page again and redraw the list only if something changed. */
+async function refreshList() {
+  if (!onList() || refreshing || document.visibilityState !== "visible") return;
+  refreshing = true;
+  try {
+    const { shots: fresh } = await api(`shots?limit=${PAGE}`);
+    if (!onList()) return;
+    // Keep the older pages already loaded with "Vis ældre shots".
+    const oldest = fresh.length === PAGE ? fresh[fresh.length - 1].id : 0;
+    const merged = fresh.concat(state.shots.filter((s) => s.id < oldest));
+    if (JSON.stringify(merged) === JSON.stringify(state.shots)) return;
+    state.shots = merged;
+    if (fresh.length < PAGE) state.more = false;
+    renderList(false);
+  } catch {
+    // A refresh in the background stays quiet; the next one tries again.
+  } finally {
+    refreshing = false;
+  }
 }
 
 function weekLine(shots) {
   const weekAgo = Date.now() - 7 * 864e5;
   const week = shots.filter((s) => new Date(s.started_at).getTime() >= weekAgo);
   if (!week.length) return el("p", { text: "Ingen shots de seneste 7 dage." });
+  // Time is the machine's pump time, so only matched shots count towards it.
+  const seconds = median(week.map(machineSeconds));
   return el("p", { class: "num" },
     el("b", { text: `${week.length} shots` }), " denne uge · median ",
-    el("b", { text: unit(median(week.map((s) => s.yield_g)), "g") }), " på ",
-    el("b", { text: unit(median(week.map((s) => s.flow_duration_s)), "s", 0) }));
+    el("b", { text: unit(median(week.map((s) => s.yield_g)), "g") }),
+    seconds == null ? null : [" på ", el("b", { text: unit(seconds, "s", 0) })]);
 }
 
-function renderList() {
+function renderList(animate = true) {
   const shots = state.shots;
   const head = el("div", { class: "greeting" },
     el("h2", { text: greeting() }),
@@ -311,7 +355,7 @@ function renderList() {
       },
     }));
   }
-  render(...nodes);
+  (animate ? render : rerender)(...nodes);
 }
 
 function card(shot) {
@@ -319,6 +363,7 @@ function card(shot) {
   // The line under time and bean: the first line of the notes, or else the ratio.
   const note = (shot.notes || "").split("\n")[0].trim();
   const sub = note || ratio(shot);
+  const time = shotTime(shot);
   return el("a", {
     class: `card${selected ? " selected" : ""}`, href: `#shot-${shot.id}`,
     "aria-pressed": state.comparing ? String(selected) : null,
@@ -336,7 +381,7 @@ function card(shot) {
     sub ? el("span", { class: `sub${note ? " note" : " num"}`, text: sub }) : null),
   el("div", { class: "right num" },
     el("span", { class: "yield" }, num(shot.yield_g), el("small", { text: "g" })),
-    el("span", { class: "time", text: unit(shot.flow_duration_s, "s", 0) })));
+    el("span", { class: `time${time.fromScale ? " scale" : ""}`, text: time.text })));
 }
 
 function toggleSelected(id) {
@@ -388,7 +433,7 @@ function hero(shot) {
       el("div", { class: "side" }, from)),
     el("div", { class: "meta num" },
       shot.bean ? el("b", { text: shot.bean }) : "Ingen bønne",
-      ` · ${unit(shot.flow_duration_s, "s")}`));
+      ` · ${shotTime(shot, 1).text}`));
 }
 
 async function showShot(id) {
@@ -419,14 +464,14 @@ async function showShot(id) {
     machineLine(shot),
     el("h2", { class: "section-title", text: "Noter" }),
     notesForm(shot),
+    m ? null : deleteControl(shot),
   );
 }
 
 function machineLine(shot) {
   if (shot.machine) {
     return el("p", { class: "machine" }, el("span", { class: "pill", text: "Parret" }),
-      `med maskinens shot kl. ${clock(shot.machine.time)}`,
-      shot.ended_by_cup_lifted ? " · koppen blev løftet før flowet stoppede" : "");
+      `med maskinens shot kl. ${clock(shot.machine.time)}`);
   }
   const status = el("span", { class: "status" });
   return el("p", { class: "machine" }, el("span", { class: "pill off", text: "Ikke parret" }),
@@ -499,6 +544,33 @@ function notesForm(shot) {
   el("div", { class: "actions" }, save, status));
 }
 
+/** A quiet "Slet shot" that asks once more inline. Only unmatched shots get it. */
+function deleteControl(shot) {
+  const box = el("div", { class: "delete" });
+  const ask = () => box.replaceChildren(
+    el("span", { text: "Slet shottet for altid?" }),
+    el("button", {
+      class: "danger", type: "button", text: "Slet",
+      onclick: async (event) => {
+        event.target.disabled = true;
+        try {
+          await api(`shots/${shot.id}`, { method: "DELETE" });
+          if (state.shots) state.shots = state.shots.filter((s) => s.id !== shot.id);
+          state.selected.delete(shot.id);
+          buzz();
+          location.hash = "";
+        } catch (err) {
+          box.replaceChildren(el("span", { class: "status", text: err.message }));
+        }
+      },
+    }),
+    el("button", { class: "link", type: "button", text: "Fortryd", onclick: idle }));
+  const idle = () => box.replaceChildren(
+    el("button", { class: "link danger-text", type: "button", text: "Slet shot", onclick: ask }));
+  idle();
+  return box;
+}
+
 // ------------------------------------------------------------------ compare
 
 async function showCompare(ids) {
@@ -553,5 +625,8 @@ document.addEventListener("DOMContentLoaded", () => {
     location.hash = "";
   });
   window.addEventListener("hashchange", route);
+  setInterval(refreshList, REFRESH_MS);
+  document.addEventListener("visibilitychange", refreshList);
+  window.addEventListener("pageshow", refreshList);
   route();
 });

@@ -15,6 +15,7 @@
   --ok: #4c7a3c;
   --ok-bg: #e5eedc;
   --sel: #f3e2cc;
+  --danger: #a8402f;
   --c1: #b0692a; --c2: #3f6f9e; --c3: #4c7a3c; --c4: #9e3f5c;
   --radius: 16px;
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -26,7 +27,7 @@
     --bg: #14100d; --panel: #1d1713; --panel-2: #261e19; --fg: #f3e9dc; --muted: #a8957f;
     --line: #34291f; --grid: #2a211b; --weight: #f3e9dc; --flow: #d9a066; --accent: #e0a96f;
     --pump: #b59ad6; --ok: #a3cf8f; --ok-bg: #233020;
-    --sel: #3a2a1b;
+    --sel: #3a2a1b; --danger: #ec9a86;
     --c1: #e0a96f; --c2: #86b4e0; --c3: #a3cf8f; --c4: #e78fae;
     color-scheme: dark;
   }
@@ -99,6 +100,8 @@ main {
 .card .yield { font: 650 21px/1.15 var(--round); letter-spacing: -.01em; }
 .card .yield small { font-size: 13px; color: var(--muted); font-weight: 500; margin-left: 2px; }
 .card .time { color: var(--muted); font-size: 13px; }
+/* Not matched yet: the scale's own time, quieter until the machine's arrives. */
+.card .time.scale { opacity: .6; }
 
 .pill { display: inline-block; font-size: 12px; padding: 2px 9px; border-radius: 999px;
   background: var(--ok-bg); color: var(--ok); font-weight: 600; }
@@ -181,6 +184,12 @@ main {
 .notes textarea { min-height: 84px; resize: vertical; }
 .notes .actions { display: flex; align-items: center; gap: 12px; }
 .status { font-size: 14px; color: var(--muted); }
+.delete { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px;
+  min-height: 44px; margin: 6px 0 4px; font-size: 14px; color: var(--muted); }
+button.link { border: 0; background: none; padding: 10px 4px; font: inherit; color: var(--muted); }
+button.link.danger-text { color: var(--danger); }
+button.danger { border: 0; border-radius: 999px; background: var(--danger); color: var(--bg);
+  font: inherit; font-weight: 600; padding: 8px 18px; }
 .machine { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: var(--muted);
   font-size: 14px; margin: 0 2px; }
 
