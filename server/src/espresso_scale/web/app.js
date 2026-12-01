@@ -474,11 +474,7 @@ function timelineStrip(shot) {
     el("span", { class: "seg-pre", style: { left: "0%", width: pos(tl.first_drops_s) } }),
     el("span", { class: "seg-main", style: { left: pos(tl.first_drops_s), width: `calc(${pos(tl.pump_stop_s)} - ${pos(tl.first_drops_s)})` } }),
     moments.map(([, t, cls]) => el("i", { class: cls, style: { left: pos(t) } })));
-  const m = shot.machine;
-  const extra = [
-    tl.after_pump_stop_g != null ? `${unit(tl.after_pump_stop_g, "g")} efter stop` : null,
-    m && m.target_temperature != null ? unit(m.target_temperature, "°C", 0) : null,
-  ].filter(Boolean).join(" · ");
+  const extra = tl.after_pump_stop_g != null ? `${unit(tl.after_pump_stop_g, "g")} efter stop` : "";
   return el("section", { class: "timeline", "aria-label": "Maskinens tidslinje" },
     track,
     el("div", { class: "moments num" },
@@ -577,7 +573,10 @@ async function showShot(id) {
       stat("Hovedflow", unit(shot.main_flow_gps, "g/s"), "10–90 % af udbyttet"),
       stat("Topflow", unit(shot.peak_flow_gps, "g/s")),
       stat("Gns. flow", unit(shot.mean_flow_gps, "g/s")),
-      stat("Vægtens tid", unit(shot.flow_duration_s, "s"), "fra første dråbe")),
+      stat("Vægtens tid", unit(shot.flow_duration_s, "s"), "fra første dråbe"),
+      // From the matched machine shot; left out until the shot is matched.
+      m && m.pump_to_first_drops_s != null ? stat("Til første dråbe", unit(m.pump_to_first_drops_s, "s"), "fra pumpestart") : null,
+      m && m.target_temperature != null ? stat("Temperatur", unit(m.target_temperature, "°C", 0), "indstillet") : null),
     machineLine(shot),
     el("h2", { class: "section-title", text: "Noter" }),
     notesForm(shot),
