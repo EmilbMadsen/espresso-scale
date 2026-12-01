@@ -119,17 +119,20 @@ function setBar(title, { back = false, compare = false } = {}) {
   document.title = title === "Shots" ? "Shots" : `${title} · Shots`;
 }
 
+// replaceChildren would write a left-out (null) part as the text "null".
+const present = (nodes) => nodes.flat().filter((n) => n != null && n !== false);
+
 function render(...nodes) {
   const view = $("view");
   view.classList.remove("view-in");
-  view.replaceChildren(...nodes);
+  view.replaceChildren(...present(nodes));
   void view.offsetWidth; // restart the entrance animation
   view.classList.add("view-in");
 }
 
 // Swap in new content without the entrance animation (a background refresh).
 function rerender(...nodes) {
-  $("view").replaceChildren(...nodes);
+  $("view").replaceChildren(...present(nodes));
 }
 
 // Shot time: the machine's pump time once matched, else the scale's flow time (marked as such).
