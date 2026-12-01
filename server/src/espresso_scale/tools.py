@@ -23,9 +23,11 @@ INSTRUCTIONS = (
     "first_drops_at is when 0.5 g had reached the cup; flow_duration_s runs from first drops "
     "to the end of the flow. main_flow_gps is the flow between 10 % and 90 % of the yield. "
     "machine.extraction_seconds is pump time measured by the machine; "
-    "machine.pump_to_first_drops_s is the time from pump start to first drops. dose_g, roaster, "
-    'coffee, grind (the grinder setting as written, e.g. "8,3") and notes are only known '
-    "when someone has set them with annotate_shot or in the web app."
+    "machine.pump_to_first_drops_s is the time from pump start to first drops; get_shot's "
+    "timeline puts first drops, pump stop and flow end in seconds from pump start, with the "
+    "grams that dripped after the pump stopped. starred marks the user's best shot of a coffee. "
+    'dose_g, roaster, coffee, grind (the grinder setting as written, e.g. "8,3") and notes '
+    "are only known when someone has set them with annotate_shot or in the web app."
 )
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -37,7 +39,7 @@ MATCH = ToolAnnotations(
 )
 
 
-def _iso(epoch_ms: int | None, tz: ZoneInfo) -> str | None:
+def local_iso(epoch_ms: int | None, tz: ZoneInfo) -> str | None:
     if epoch_ms is None:
         return None
     moment = datetime.fromtimestamp(epoch_ms / 1000, UTC).astimezone(tz)
@@ -47,12 +49,13 @@ def _iso(epoch_ms: int | None, tz: ZoneInfo) -> str | None:
 def present(row: Any, tz: ZoneInfo) -> dict[str, Any]:
     """One shot as the tools show it (without the curve)."""
     started = int(row["started_at_ms"])
-    out: dict[str, Any] = {"id": row["id"], "started_at": _iso(started, tz)}
+    out: dict[str, Any] = {"id": row["id"], "started_at": local_iso(started, tz)}
     out.update({c: row[c] for c in METRIC_COLUMNS if c not in ("first_drops_ms", "flow_end_ms")})
     for name, column in (("first_drops_at", "first_drops_ms"), ("flow_end_at", "flow_end_ms")):
-        out[name] = None if row[column] is None else _iso(started + row[column], tz)
+        out[name] = None if row[column] is None else local_iso(started + row[column], tz)
     out["ended_by_cup_lifted"] = bool(row["ended_by_step"])
     out.update({c: row[c] for c in ANNOTATION_COLUMNS})
+    out["starred"] = row["starred_at_ms"] is not None
     dose, yld = row["dose_g"], row["yield_g"]
     out["ratio"] = round(yld / dose, 2) if dose and yld else None
     if row["machine_time_ms"] is None:
@@ -60,12 +63,40 @@ def present(row: Any, tz: ZoneInfo) -> dict[str, Any]:
     else:
         raw = json.loads(row["machine_json"])
         out["machine"] = {
-            "time": _iso(row["machine_time_ms"], tz),
+            "time": local_iso(row["machine_time_ms"], tz),
             "extraction_seconds": row["machine_extraction_s"],
             "pump_to_first_drops_s": row["pump_to_drops_s"],
             "target_temperature": raw.get("targetTemperature"),
             "dose_mode": raw.get("doseMode"),
         }
+    return out
+
+
+def timeline(row: Any) -> dict[str, float] | None:
+    """The shot as the machine and the scale saw it together, in seconds from pump start.
+
+    Only for a matched shot. pump_stop_s is the machine's pump time; flow_end_s is when the
+    scale saw the flow end; after_pump_stop_g is what dripped into the cup after the pump
+    stopped. The machine reports whole seconds, so the machine times are good to about 1 s.
+    """
+    seconds = row["machine_extraction_s"]
+    if row["machine_time_ms"] is None or seconds is None or row["first_drops_ms"] is None:
+        return None
+    started = int(row["started_at_ms"])
+    pump_start = int(row["machine_time_ms"]) - seconds * 1000
+    out: dict[str, float] = {
+        "first_drops_s": round((started + row["first_drops_ms"] - pump_start) / 1000, 2),
+        "pump_stop_s": round(float(seconds), 2),
+    }
+    if row["flow_end_ms"] is not None:
+        out["flow_end_s"] = round((started + row["flow_end_ms"] - pump_start) / 1000, 2)
+    s = json.loads(row["samples_json"])
+    stop_t = int(row["machine_time_ms"]) - started
+    before = [w for t, w in zip(s["t_ms"], s["weight_g"], strict=True) if t <= stop_t]
+    if before and row["yield_g"] is not None:
+        at_stop = max(0.0, before[-1] - (row["baseline_g"] or 0.0))
+        out["weight_at_pump_stop_g"] = round(at_stop, 1)
+        out["after_pump_stop_g"] = round(max(0.0, row["yield_g"] - at_stop), 1)
     return out
 
 
@@ -128,7 +159,7 @@ def build_server(
         (smoothed) flow the scale itself reported.
         """
         row = row_or_error(shot_id)
-        return {**present(row, tz), "curve": curve(row, resolution_s)}
+        return {**present(row, tz), "timeline": timeline(row), "curve": curve(row, resolution_s)}
 
     @server.tool(annotations=ANNOTATE)
     async def annotate_shot(

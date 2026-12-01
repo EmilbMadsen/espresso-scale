@@ -140,7 +140,10 @@ rotate-client`, the same as the other servers.
 `/app` is a page for the phone: recent shots with their curves, one shot in detail with its
 metrics and the matched machine shot, roaster/coffee/grind/dose/notes, and up to four curves on
 top of each other. Empty fields show the last value in grey (the grind is the last one for that
-coffee); tapping a field fills it in, and only filled-in fields are saved. Times in the list are the machine's pump time once a shot is matched. The list fetches
+coffee); tapping a field fills it in, and only filled-in fields are saved. A matched shot shows the
+machine's timeline (pump start, first drops, pump stop, flow end, and what dripped in after the
+pump stopped). One shot per coffee can be starred as its best; other shots of that coffee draw its
+weight curve dashed behind theirs. The list can also be viewed per coffee ("Kaffer"). Times in the list are the machine's pump time once a shot is matched. The list fetches
 new shots every 30 s and when the app comes back to the foreground. A shot can be deleted until
 it is matched with a machine shot. It can be added to the home screen.
 

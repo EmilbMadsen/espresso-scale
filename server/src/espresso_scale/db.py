@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS shots (
     coffee                TEXT,
     grind                 TEXT,               -- grinder setting as written, e.g. "8,3"
     notes                 TEXT,
+    starred_at_ms         INTEGER,            -- the best shot of its coffee (latest star wins)
     UNIQUE (device, started_at_ms)
 );
 CREATE INDEX IF NOT EXISTS shots_started ON shots (started_at_ms);
@@ -56,7 +57,7 @@ METRIC_COLUMNS = (
 )
 ANNOTATION_COLUMNS = ("dose_g", "roaster", "coffee", "grind", "notes")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 # Before version 1 the grind setting was written first in the notes: "Kværn 8,3. Sour".
 _GRIND_IN_NOTES = re.compile(r"^\s*kværn(?:ing)?\s*:?\s*(\d+(?:[.,]\d+)?)\s*[.,;:-]?\s*", re.I)
 
@@ -89,6 +90,15 @@ class Database:
             return
         cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(shots)")}
         self._conn.execute("BEGIN")
+        if version < 1:
+            self._migrate_to_1(cols)
+        if "starred_at_ms" not in cols:  # version 2
+            self._conn.execute("ALTER TABLE shots ADD COLUMN starred_at_ms INTEGER")
+        self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        self._conn.execute("COMMIT")
+
+    def _migrate_to_1(self, cols: set[str]) -> None:
+        """Roaster, coffee and grind fields; the old bean and grind-in-notes move over."""
         for name in ("roaster", "coffee", "grind"):
             if name not in cols:
                 self._conn.execute(f"ALTER TABLE shots ADD COLUMN {name} TEXT")
@@ -104,8 +114,6 @@ class Database:
                 self._conn.execute(
                     "UPDATE shots SET grind = ?, notes = ? WHERE id = ?", (grind, notes, row["id"])
                 )
-        self._conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-        self._conn.execute("COMMIT")
 
     def close(self) -> None:
         self._conn.close()
@@ -136,15 +144,80 @@ class Database:
             ).fetchone()
             return row
 
-    def recent(self, limit: int, before_id: int | None = None) -> list[sqlite3.Row]:
+    def recent(
+        self, limit: int, before_id: int | None = None, coffee: str | None = None
+    ) -> list[sqlite3.Row]:
+        where: list[str] = []
+        args: list[int | str] = []
+        if before_id is not None:
+            where.append("id < ?")
+            args.append(before_id)
+        if coffee is not None:
+            where.append("coffee = ?")
+            args.append(coffee)
+        sql = "SELECT * FROM shots"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         with self._lock:
-            if before_id is None:
-                return self._conn.execute(
-                    "SELECT * FROM shots ORDER BY id DESC LIMIT ?", (limit,)
-                ).fetchall()
-            return self._conn.execute(
-                "SELECT * FROM shots WHERE id < ? ORDER BY id DESC LIMIT ?", (before_id, limit)
+            return self._conn.execute(f"{sql} ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
+
+    def coffees(self) -> list[dict[str, Any]]:
+        """One entry per coffee, most recently brewed first, with its latest roaster and grind."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, started_at_ms, coffee, roaster, grind, starred_at_ms FROM shots "
+                "WHERE coffee IS NOT NULL ORDER BY started_at_ms DESC"
             ).fetchall()
+        out: dict[str, dict[str, Any]] = {}
+        for r in rows:  # newest first
+            entry = out.setdefault(
+                r["coffee"],
+                {
+                    "coffee": r["coffee"],
+                    "roaster": None,
+                    "grind": None,
+                    "shots": 0,
+                    "last_ms": r["started_at_ms"],
+                    "first_ms": r["started_at_ms"],
+                    "best_id": None,
+                    "_best_at": -1,
+                },
+            )
+            entry["shots"] += 1
+            entry["first_ms"] = r["started_at_ms"]
+            entry["roaster"] = entry["roaster"] or r["roaster"]
+            entry["grind"] = entry["grind"] or r["grind"]
+            if r["starred_at_ms"] is not None and r["starred_at_ms"] > entry["_best_at"]:
+                entry["best_id"], entry["_best_at"] = r["id"], r["starred_at_ms"]
+        for entry in out.values():
+            del entry["_best_at"]
+        return list(out.values())
+
+    def best_for(self, coffee: str) -> sqlite3.Row | None:
+        """The starred shot of a coffee (the latest star, should there be more)."""
+        with self._lock:
+            row: sqlite3.Row | None = self._conn.execute(
+                "SELECT * FROM shots WHERE coffee = ? AND starred_at_ms IS NOT NULL "
+                "ORDER BY starred_at_ms DESC LIMIT 1",
+                (coffee,),
+            ).fetchone()
+            return row
+
+    def set_starred(self, shot_id: int, starred: bool, now_ms: int) -> None:
+        """Star a shot as its coffee's best (unstarring the others of that coffee), or unstar."""
+        with self._lock:
+            self._conn.execute("BEGIN")
+            if starred:
+                self._conn.execute(
+                    "UPDATE shots SET starred_at_ms = NULL WHERE id != ? AND coffee = "
+                    "(SELECT coffee FROM shots WHERE id = ?)",
+                    (shot_id, shot_id),
+                )
+            self._conn.execute(
+                "UPDATE shots SET starred_at_ms = ? WHERE id = ?",
+                (now_ms if starred else None, shot_id),
+            )
+            self._conn.execute("COMMIT")
 
     def unmatched_since(self, since_ms: int) -> list[sqlite3.Row]:
         with self._lock:

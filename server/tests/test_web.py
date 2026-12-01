@@ -194,6 +194,57 @@ def test_hints_offer_the_last_values(web: TestClient) -> None:
     assert first["grind_by_coffee"] == {"Bekele": "8,3"}
 
 
+def test_timeline_star_best_and_coffees(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    machine = FakeMachine()
+    access = CloudflareAccess(TEAM, AUD, jwks_client=FakeKeys())
+    for web in build(tmp_path, monkeypatch, access, machine):
+        base = now_ms() - 600_000
+        for i in range(3):
+            ingest(web, shot_payload(base + i * 60_000))
+        # Shot 1: the pump ran 19 s and stopped 1.5 s before the scale saw the flow end (20 s).
+        machine.shots = [{"time": base + 20_000 - 1500, "extractionSeconds": 19.0}]
+        post = {**auth(), **ORIGIN}
+        assert web.post("/app/api/match", headers=post).json() == {"matched": 1}
+
+        def patch(shot_id: int, client: TestClient = web, **body: Any) -> Any:
+            return client.patch(
+                f"/app/api/shots/{shot_id}", json=body, headers={**auth(), **ORIGIN}
+            )
+
+        shot = web.get("/app/api/shots/1", headers=auth()).json()
+        # Pump start is 0.5 s before the recording; first drops at 3.3 s into it.
+        assert shot["timeline"]["first_drops_s"] == pytest.approx(3.8, abs=0.11)
+        assert shot["timeline"]["pump_stop_s"] == 19.0
+        assert shot["timeline"]["flow_end_s"] == pytest.approx(20.5, abs=0.11)
+        assert shot["timeline"]["weight_at_pump_stop_g"] == pytest.approx(31.0, abs=0.3)
+        assert shot["timeline"]["after_pump_stop_g"] == pytest.approx(3.1, abs=0.3)
+        assert web.get("/app/api/shots/2", headers=auth()).json()["timeline"] is None
+
+        # A star needs a coffee, and there is one best shot per coffee.
+        assert patch(1, starred=True).status_code == 422
+        for shot_id in (1, 2):
+            patch(shot_id, coffee="Bekele", roaster="La Cabra", grind=f"8,{shot_id}")
+        patch(3, coffee="Beriti")
+        assert patch(1, starred=True).json()["starred"] is True
+        two = web.get("/app/api/shots/2", headers=auth()).json()
+        assert two["best"]["id"] == 1 and len(two["best"]["curve"]["t_s"]) > 10
+        assert web.get("/app/api/shots/1", headers=auth()).json()["best"] is None  # itself
+        assert web.get("/app/api/shots/3", headers=auth()).json()["best"] is None  # other coffee
+
+        assert patch(2, starred=True).json()["starred"] is True
+        assert web.get("/app/api/shots/1", headers=auth()).json()["starred"] is False
+        coffees = web.get("/app/api/coffees", headers=auth()).json()["coffees"]
+        assert [(c["coffee"], c["shots"], c["best_id"]) for c in coffees] == [
+            ("Beriti", 1, None),
+            ("Bekele", 2, 2),
+        ]
+        assert (coffees[1]["roaster"], coffees[1]["grind"]) == ("La Cabra", "8,2")
+        assert patch(2, starred=False).json()["starred"] is False
+
+        listed = web.get("/app/api/shots?coffee=Bekele", headers=auth()).json()["shots"]
+        assert [s["id"] for s in listed] == [2, 1]
+
+
 def test_match_endpoint(web: TestClient) -> None:
     assert web.post("/app/api/match", headers=auth()).status_code == 403
     r = web.post("/app/api/match", headers={**auth(), **ORIGIN})

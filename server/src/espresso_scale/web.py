@@ -5,9 +5,12 @@ Cloudflare Access sits in front of /app and signs every request it lets through 
 configuration does not expose the shots. Without Access settings the app is not served at all.
 
 GET   /app                      the page (and its static files)
-GET   /app/api/shots            recent shots with a small weight curve each (?limit, ?before_id)
-GET   /app/api/shots/{id}       one shot with its full curves and "som sidst" hints
-PATCH /app/api/shots/{id}       set or clear dose_g, roaster, coffee, grind, notes
+GET   /app/api/shots            recent shots with a small weight curve each (?limit, ?before_id,
+                                ?coffee)
+GET   /app/api/shots/{id}       one shot with its full curves, machine timeline, "som sidst"
+                                hints and the best shot of its coffee
+PATCH /app/api/shots/{id}       set or clear dose_g, roaster, coffee, grind, notes; starred
+GET   /app/api/coffees          one entry per coffee: roaster, shots, last grind, best shot
 DELETE /app/api/shots/{id}      delete a shot that isn't matched with a machine shot
 POST  /app/api/match            match unmatched shots with the machine now
 """
@@ -17,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from importlib import resources
 from typing import Any, Protocol
@@ -29,7 +33,7 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 
 from .db import Database
-from .tools import curve, present
+from .tools import curve, local_iso, present, timeline
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -120,6 +124,7 @@ class Annotation(BaseModel):
     roaster: str | None = Field(default=None, max_length=200)
     coffee: str | None = Field(default=None, max_length=200)
     grind: str | None = Field(default=None, max_length=40)
+    starred: bool | None = None  # the best shot of its coffee
     notes: str | None = Field(default=None, max_length=2000)
 
 
@@ -195,8 +200,9 @@ def web_routes(
             before_id = int(before) if before else None
         except ValueError:
             return _error("limit and before_id must be whole numbers.", 400)
+        coffee = request.query_params.get("coffee") or None
         shots = []
-        for row in db.recent(limit, before_id):
+        for row in db.recent(limit, before_id, coffee):
             thumb = curve(row, 1.0)
             shots.append(
                 {**present(row, tz), "thumb": {"t_s": thumb["t_s"], "weight_g": thumb["weight_g"]}}
@@ -208,7 +214,30 @@ def web_routes(
         if row is None:
             return _error("No such shot.", 404)
         hints = db.annotation_hints(int(row["started_at_ms"]))
-        return _json({**present(row, tz), "curve": curve(row, 0.2), "hints": hints})
+        best = db.best_for(row["coffee"]) if row["coffee"] else None
+        best_shot = None
+        if best is not None and best["id"] != row["id"]:
+            ghost = curve(best, 0.2)
+            best_shot = {
+                **present(best, tz),
+                "curve": {"t_s": ghost["t_s"], "weight_g": ghost["weight_g"]},
+            }
+        return _json(
+            {
+                **present(row, tz),
+                "timeline": timeline(row),
+                "curve": curve(row, 0.2),
+                "hints": hints,
+                "best": best_shot,
+            }
+        )
+
+    async def list_coffees(_: Request) -> Response:
+        coffees = db.coffees()
+        for c in coffees:
+            c["last_at"] = local_iso(c.pop("last_ms"), tz)
+            c["first_at"] = local_iso(c.pop("first_ms"), tz)
+        return _json({"coffees": coffees})
 
     async def patch_shot(request: Request) -> Response:
         shot_id = request.path_params["shot_id"]
@@ -224,13 +253,19 @@ def web_routes(
         except ValidationError as err:
             details = err.errors(include_url=False, include_context=False, include_input=False)
             return _json({"error": "Invalid notes.", "details": details}, 422)
+        starred = update.starred if "starred" in update.model_fields_set else None
         fields: dict[str, Any] = {}
-        for name in update.model_fields_set:
+        for name in update.model_fields_set - {"starred"}:
             value = getattr(update, name)
             if isinstance(value, str):
                 value = value.strip() or None
             fields[name] = value
         db.annotate(shot_id, fields)
+        if starred is not None:
+            current = db.get(shot_id)
+            if starred and (current is None or not current["coffee"]):
+                return _error("Skriv kaffen først: stjernen markerer bedste shot af en kaffe.", 422)
+            db.set_starred(shot_id, starred, int(time.time() * 1000))
         return _json(present(db.get(shot_id), tz))
 
     async def delete_shot(request: Request) -> Response:
@@ -259,6 +294,7 @@ def web_routes(
                 Route("/api/shots/{shot_id:int}", guarded(patch_shot), methods=["PATCH"]),
                 Route("/api/shots/{shot_id:int}", guarded(delete_shot), methods=["DELETE"]),
                 Route("/api/match", guarded(match), methods=["POST"]),
+                Route("/api/coffees", guarded(list_coffees), methods=["GET"]),
                 Route("/{name}", guarded(static), methods=["GET"]),
             ],
         ),

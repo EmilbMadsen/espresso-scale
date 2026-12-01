@@ -221,3 +221,62 @@ body.comparing { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 84px); 
   margin-right: 6px; }
 .compare-table tbody tr:last-child th, .compare-table tbody tr:last-child td { border-bottom: 0; }
 .compare-table tr.wrap td { white-space: normal; min-width: 72px; }
+
+/* ---------------------------------------------------------------- round 4 */
+.segmented { display: inline-flex; margin-top: 12px; padding: 3px; gap: 2px; border-radius: 999px;
+  background: var(--panel-2); }
+.segmented .seg { text-decoration: none; padding: 6px 16px; border-radius: 999px; font-size: 14px;
+  font-weight: 600; color: var(--muted); }
+.segmented .seg.on { background: var(--panel); color: var(--fg); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+
+.star-mark { color: var(--accent); }
+.coffee-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 12px;
+  padding: 13px 16px; text-decoration: none; min-height: 60px; }
+.coffee-row + .coffee-row { border-top: 1px solid var(--grid); }
+.coffee-row .mid { display: grid; gap: 1px; min-width: 0; }
+.coffee-row .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.coffee-row .sub { color: var(--muted); font-size: 14px; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.coffee-row .last { color: var(--muted); font-size: 13px; }
+.coffee-row .chev { color: var(--muted); font-size: 20px; line-height: 1; }
+
+.hero .meta-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.hero .meta { flex: 1; min-width: 0; }
+.hero .meta > * { white-space: nowrap; }
+.star { flex: none; border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+  border-radius: 999px; padding: 5px 12px; font-size: 13px; font-weight: 600; }
+.star.on { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+
+/* The best shot of the coffee, drawn behind this one. */
+.chart .ghost { fill: none; stroke: var(--muted); stroke-width: 2; stroke-dasharray: 4 4;
+  opacity: .75; stroke-linejoin: round; }
+.hide-ghost .chart .ghost { display: none; }
+.ghost-row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: -4px 2px 0; }
+.ghost-toggle { border: 0; background: none; padding: 6px 0; color: var(--muted); font-size: 13px;
+  text-align: left; }
+.ghost-toggle i { display: inline-block; width: 16px; height: 0; border-top: 2px dashed var(--muted);
+  vertical-align: middle; margin-right: 8px; }
+.ghost-toggle[aria-pressed="false"] { text-decoration: line-through; opacity: .6; }
+.ghost-open { color: var(--accent); font-size: 13px; font-weight: 600; text-decoration: none;
+  padding: 6px 0; }
+
+/* The machine's timeline: pump start, first drops, pump stop, flow end. */
+.timeline { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 14px 16px 12px; display: grid; gap: 10px; }
+.timeline .track { position: relative; height: 10px; margin: 0 5px; }
+.timeline .track::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 2px;
+  background: var(--grid); border-radius: 2px; }
+.timeline .track span { position: absolute; top: 3px; height: 4px; border-radius: 2px; }
+.timeline .seg-pre { background: color-mix(in srgb, var(--pump) 55%, transparent); }
+.timeline .seg-main { background: var(--flow); }
+.timeline .track i { position: absolute; top: 0; width: 10px; height: 10px; margin-left: -5px;
+  border-radius: 50%; background: var(--panel); border: 2px solid var(--weight); box-sizing: border-box; }
+.timeline .track i.pump { border-color: var(--pump); }
+.timeline .track i.end { background: var(--weight); }
+.timeline .moments { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.timeline .moments span { display: grid; font: 600 15px/1.25 var(--round); }
+.timeline .moments span:nth-child(n+2) { text-align: center; }
+.timeline .moments span:last-child { text-align: right; }
+.timeline .moments small { font: 500 12px var(--sans); color: var(--muted); }
+.timeline .after { margin: 0; font-size: 13px; color: var(--muted); }

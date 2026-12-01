@@ -11,7 +11,8 @@ const SPARK_SECONDS = 38;
 // The list fetches new shots this often while it is on screen, and whenever the app comes back.
 const REFRESH_MS = 30_000;
 
-const state = { shots: null, more: false, comparing: false, selected: new Set() };
+const state = { shots: null, more: false, comparing: false, selected: new Set(), back: "" };
+const GHOST_KEY = "shots.ghost.v1"; // "off" hides the best shot's curve behind a shot
 const $ = (id) => document.getElementById(id);
 
 // ------------------------------------------------------------------ helpers
@@ -162,7 +163,8 @@ function niceStep(max, ticks) {
  */
 function chart({ series, markers = [], flow = true, height = 230, animate = false }) {
   const W = 360, H = height, L = 34, R = flow ? 34 : 12, T = 26, B = 24;
-  const single = series.length === 1;
+  // A ghost series (the best shot of the coffee) is drawn behind, as weight only.
+  const single = series.filter((s) => !s.ghost).length === 1;
   // Show at most 4 s of pre-roll, but always room for the pump-start marker.
   const dataStart = Math.max(-4, Math.min(...series.map((s) => s.t[0])));
   const xmin = Math.min(dataStart, ...markers.map((m) => m.x - 1));
@@ -200,11 +202,19 @@ function chart({ series, markers = [], flow = true, height = 230, animate = fals
   for (const m of markers) {
     if (m.x < xmin || m.x > xmax) continue;
     root.append(svg("line", { class: `mark ${m.cls || ""}`, x1: X(m.x), x2: X(m.x), y1: T, y2: H - B }));
+    const end = m.anchor === "end";
     root.append(svg("text", {
-      class: `mark-label ${m.cls || ""}`, x: X(m.x) + 4, y: T + 10 + (m.row || 0) * 12, text: m.label,
+      class: `mark-label ${m.cls || ""}`, x: X(m.x) + (end ? -4 : 4), y: T + 10 + (m.row || 0) * 12,
+      "text-anchor": end ? "end" : null, text: m.label,
     }));
   }
   series.forEach((s, k) => {
+    if (!s.ghost) return;
+    const d = pts[k].map((i, n) => `${n ? "L" : "M"}${X(s.t[i]).toFixed(1)} ${Yw(s.w[i]).toFixed(1)}`).join("");
+    root.append(svg("path", { class: "ghost", d }));
+  });
+  series.forEach((s, k) => {
+    if (s.ghost) return;
     const line = (ys, scale) => pts[k].map((i, n) => `${n ? "L" : "M"}${X(s.t[i]).toFixed(1)} ${scale(ys[i]).toFixed(1)}`).join("");
     const draw = animate ? { pathLength: 1 } : {};
     if (flow && s.f) {
@@ -238,8 +248,10 @@ function chart({ series, markers = [], flow = true, height = 230, animate = fals
     cursor.setAttribute("x1", X(t));
     cursor.setAttribute("x2", X(t));
     cursor.setAttribute("visibility", "visible");
-    const parts = series.map((s) => {
+    const showGhost = !root.closest(".hide-ghost");
+    const parts = series.filter((s) => !s.ghost || showGhost).map((s) => {
       const i = at(s, t);
+      if (s.ghost) return `bedste ${num(s.w[i])} g`;
       return single && s.f ? `${num(s.w[i])} g · ${num(s.f[i])} g/s` : `${num(s.w[i])} g`;
     });
     readout.textContent = `${num(t)} s · ${parts.join(" / ")}`;
@@ -326,18 +338,19 @@ function weekLine(shots) {
     seconds == null ? null : [" på ", el("b", { text: unit(seconds, "s", 0) })]);
 }
 
-function renderList(animate = true) {
-  const shots = state.shots;
-  const head = el("div", { class: "greeting" },
-    el("h2", { text: greeting() }),
-    shots.length ? weekLine(shots) : null);
-  if (!shots.length) {
-    render(head, el("div", { class: "empty" },
-      el("p", { text: "Ingen shots endnu." }),
-      el("p", { text: "Når broen har uploadet det første shot fra vægten, dukker det op her." })));
-    return;
-  }
-  const nodes = [head];
+/** "Dage | Kaffer" under the greeting: the two ways to look at all shots. */
+function viewSwitch(active) {
+  const item = (key, href, text) => el("a", {
+    class: `seg${active === key ? " on" : ""}`, href, text,
+    "aria-current": active === key ? "page" : null,
+  });
+  return el("nav", { class: "segmented", "aria-label": "Visning" },
+    item("days", "#", "Dage"), item("coffees", "#kaffer", "Kaffer"));
+}
+
+/** Shots under a heading per day, newest first. */
+function byDay(shots, options) {
+  const nodes = [];
   let day = null;
   let group = null;
   for (const shot of shots) {
@@ -347,8 +360,25 @@ function renderList(animate = true) {
       group = el("div", { class: "list" });
       nodes.push(group);
     }
-    group.append(card(shot));
+    group.append(card(shot, options));
   }
+  return nodes;
+}
+
+function renderList(animate = true) {
+  state.back = "";
+  const shots = state.shots;
+  const head = el("div", { class: "greeting" },
+    el("h2", { text: greeting() }),
+    shots.length ? weekLine(shots) : null,
+    viewSwitch("days"));
+  if (!shots.length) {
+    render(head, el("div", { class: "empty" },
+      el("p", { text: "Ingen shots endnu." }),
+      el("p", { text: "Når broen har uploadet det første shot fra vægten, dukker det op her." })));
+    return;
+  }
+  const nodes = [head, ...byDay(shots)];
   if (state.more) {
     nodes.push(el("button", {
       class: "secondary more", type: "button", text: "Vis ældre shots",
@@ -361,7 +391,8 @@ function renderList(animate = true) {
   (animate ? render : rerender)(...nodes);
 }
 
-function card(shot) {
+/** One shot in a list. In a coffee's own list the coffee's name is left out (showCoffee: false). */
+function card(shot, { showCoffee = true } = {}) {
   const selected = state.selected.has(shot.id);
   // The line under time and coffee: the grind, then the first line of the notes or the ratio.
   const note = (shot.notes || "").split("\n")[0].trim();
@@ -381,7 +412,8 @@ function card(shot) {
   },
   spark(shot.thumb),
   el("div", { class: "mid" },
-    el("span", { class: "when num", text: `${clock(shot.started_at)} · ${shot.coffee || "Ingen kaffe"}` }),
+    el("span", { class: "when num" }, showCoffee ? `${clock(shot.started_at)} · ${shot.coffee || "Ingen kaffe"}` : clock(shot.started_at),
+      shot.starred ? el("span", { class: "star-mark", title: "Bedste shot af kaffen", text: " ★" }) : null),
     grind || rest ? el("span", { class: "sub num" }, grind, grind && rest ? " · " : null, rest) : null),
   el("div", { class: "right num" },
     el("span", { class: "yield" }, num(shot.yield_g), el("small", { text: "g" })),
@@ -415,11 +447,89 @@ function updateTray() {
 
 // ------------------------------------------------------------------ one shot
 
+/** Chart markers in seconds from first drops: pump start, first drops and pump stop. */
 function markersFor(shot) {
   const marks = [{ x: 0, label: "første dråbe" }];
-  const pump = shot.machine && shot.machine.pump_to_first_drops_s;
+  const tl = shot.timeline;
+  const pump = tl ? tl.first_drops_s : shot.machine && shot.machine.pump_to_first_drops_s;
   if (pump != null) marks.push({ x: -pump, label: "pumpe", cls: "pump", row: 1 });
+  if (tl) marks.push({ x: tl.pump_stop_s - tl.first_drops_s, label: "stop", cls: "pump", row: 1, anchor: "end" });
   return marks;
+}
+
+/**
+ * The machine's view of the shot, in seconds from pump start: a thin track with the four
+ * moments on it, the numbers under it, and what dripped in after the pump stopped.
+ */
+function timelineStrip(shot) {
+  const tl = shot.timeline;
+  if (!tl) return null;
+  const end = Math.max(tl.flow_end_s || 0, tl.pump_stop_s, 1);
+  const pos = (t) => `${Math.min(100, Math.max(0, (t / end) * 100)).toFixed(1)}%`;
+  const moments = [
+    ["pumpe", 0, "pump"], ["dråbe", tl.first_drops_s, ""], ["stop", tl.pump_stop_s, "pump"],
+    tl.flow_end_s != null ? ["færdig", tl.flow_end_s, "end"] : null,
+  ].filter(Boolean).sort((a, b) => a[1] - b[1]); // the flow can end before the pump stops
+  const track = el("div", { class: "track", "aria-hidden": "true" },
+    el("span", { class: "seg-pre", style: { left: "0%", width: pos(tl.first_drops_s) } }),
+    el("span", { class: "seg-main", style: { left: pos(tl.first_drops_s), width: `calc(${pos(tl.pump_stop_s)} - ${pos(tl.first_drops_s)})` } }),
+    moments.map(([, t, cls]) => el("i", { class: cls, style: { left: pos(t) } })));
+  const m = shot.machine;
+  const extra = [
+    tl.after_pump_stop_g != null ? `${unit(tl.after_pump_stop_g, "g")} efter stop` : null,
+    m && m.target_temperature != null ? unit(m.target_temperature, "°C", 0) : null,
+  ].filter(Boolean).join(" · ");
+  return el("section", { class: "timeline", "aria-label": "Maskinens tidslinje" },
+    track,
+    el("div", { class: "moments num" },
+      moments.map(([label, t]) => el("span", {}, el("small", { text: label }), unit(t, "s")))),
+    extra ? el("p", { class: "after num", text: extra }) : null);
+}
+
+/** "★ Bedste": marks this shot as the coffee's best, which other shots of it are drawn against. */
+function starButton(shot) {
+  if (!shot.coffee) return null;
+  return el("button", {
+    class: `star${shot.starred ? " on" : ""}`, type: "button", "aria-pressed": String(shot.starred),
+    title: shot.starred ? "Fjern som bedste shot" : `Markér som bedste ${shot.coffee}-shot`,
+    onclick: async (event) => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        await api(`shots/${shot.id}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ starred: !shot.starred }),
+        });
+        state.shots = null; // the star moves between shots: fetch the list again
+        buzz();
+        await showShot(shot.id);
+      } catch (err) {
+        button.disabled = false;
+        button.title = err.message;
+      }
+    },
+  }, shot.starred ? "★ Bedste" : "☆ Bedste");
+}
+
+/** Under the chart: the best shot of the coffee, whose curve is the dashed one. Tap to hide. */
+function ghostToggle(best, box) {
+  let hidden = false;
+  try { hidden = localStorage.getItem(GHOST_KEY) === "off"; } catch { /* storage may be off */ }
+  box.classList.toggle("hide-ghost", hidden);
+  const button = el("button", {
+    class: "ghost-toggle num", type: "button", "aria-pressed": String(!hidden),
+    onclick: () => {
+      hidden = !hidden;
+      box.classList.toggle("hide-ghost", hidden);
+      button.setAttribute("aria-pressed", String(!hidden));
+      try { localStorage.setItem(GHOST_KEY, hidden ? "off" : "on"); } catch { /* ignore */ }
+    },
+  },
+  el("i", { "aria-hidden": "true" }),
+  `bedste: ${unit(best.yield_g, "g")}`, best.grind ? ` · kværn ${best.grind}` : null,
+  ` · ${shortDayFormat.format(new Date(best.started_at))}`);
+  return el("div", { class: "ghost-row" }, button,
+    el("a", { class: "ghost-open", href: `#shot-${best.id}`, text: "Åbn" }));
 }
 
 function stat(label, value, note) {
@@ -435,11 +545,13 @@ function hero(shot) {
     el("div", { class: "big" },
       el("span", { class: "yield num" }, num(shot.yield_g), el("small", { text: "g" })),
       el("div", { class: "side" }, from)),
-    el("div", { class: "meta num" },
-      shot.coffee ? el("b", { text: shot.coffee }) : "Ingen kaffe",
-      shot.roaster ? ` · ${shot.roaster}` : null,
-      shot.grind ? ` · kværn ${shot.grind}` : null,
-      ` · ${shotTime(shot, 1).text}`));
+    el("div", { class: "meta-row" },
+      // Each part stays on one line, so a wrap falls between parts, not inside "kværn 8,3".
+      el("div", { class: "meta num" },
+        shot.coffee ? el("b", { text: shot.coffee }) : el("span", { text: "Ingen kaffe" }),
+        [shot.roaster, shot.grind ? `kværn ${shot.grind}` : null, shotTime(shot, 1).text]
+          .filter(Boolean).flatMap((part) => [" ", el("span", { text: `· ${part}` })])),
+      starButton(shot)));
 }
 
 async function showShot(id) {
@@ -449,13 +561,14 @@ async function showShot(id) {
   setBar(shotTitle(shot), { back: true });
   const c = shot.curve;
   const m = shot.machine;
+  const series = [{ t: c.t_s, w: c.weight_g, f: c.flow_gps }];
+  if (shot.best) series.unshift({ t: shot.best.curve.t_s, w: shot.best.curve.weight_g, ghost: true });
+  const box = chart({ series, markers: markersFor(shot), animate: true });
   render(
     hero(shot),
-    chart({
-      series: [{ t: c.t_s, w: c.weight_g, f: c.flow_gps }],
-      markers: markersFor(shot),
-      animate: true,
-    }),
+    box,
+    shot.best ? ghostToggle(shot.best, box) : null,
+    timelineStrip(shot),
     el("div", { class: "legend" },
       el("span", {}, el("i", { style: { background: "var(--weight)" } }), "vægt"),
       el("span", {}, el("i", { class: "area", style: { background: "var(--flow)" } }), "flow"),
@@ -463,10 +576,7 @@ async function showShot(id) {
     el("div", { class: "stats" },
       stat("Hovedflow", unit(shot.main_flow_gps, "g/s"), "10–90 % af udbyttet"),
       stat("Topflow", unit(shot.peak_flow_gps, "g/s")),
-      stat("Gns. flow", unit(shot.mean_flow_gps, "g/s")),
-      m && m.pump_to_first_drops_s != null ? stat("Pumpe → dråbe", unit(m.pump_to_first_drops_s, "s")) : null,
-      m ? stat("Pumpetid", unit(m.extraction_seconds, "s"), "målt af maskinen") : null,
-      m && m.target_temperature != null ? stat("Temperatur", unit(m.target_temperature, "°C", 0)) : null),
+      stat("Gns. flow", unit(shot.mean_flow_gps, "g/s"))),
     machineLine(shot),
     el("h2", { class: "section-title", text: "Noter" }),
     notesForm(shot),
@@ -617,6 +727,49 @@ function deleteControl(shot) {
   return box;
 }
 
+// ------------------------------------------------------------------ coffees
+
+function relativeDay(iso) {
+  const label = dayLabel(iso);
+  return label === "I dag" || label === "I går" ? label.toLowerCase() : shortDayFormat.format(new Date(iso));
+}
+const coffeeHash = (name) => `#kaffe-${encodeURIComponent(name)}`;
+
+async function showCoffees() {
+  setBar("Shots");
+  state.back = "#kaffer";
+  render(el("p", { class: "empty", text: "Henter kaffer…" }));
+  const { coffees } = await api("coffees");
+  const head = el("div", { class: "greeting" }, el("h2", { text: "Kaffer" }), viewSwitch("coffees"));
+  if (!coffees.length) {
+    render(head, el("div", { class: "empty" },
+      el("p", { text: "Ingen kaffer endnu." }),
+      el("p", { text: "Skriv kaffen på et shot, så samles dets shots her." })));
+    return;
+  }
+  render(head, el("div", { class: "list" }, coffees.map((c) => el("a", { class: "coffee-row", href: coffeeHash(c.coffee) },
+    el("div", { class: "mid" },
+      el("span", { class: "name" }, c.coffee, c.best_id ? el("span", { class: "star-mark", text: " ★" }) : null),
+      el("span", { class: "sub num", text: [c.roaster, `${c.shots} ${c.shots === 1 ? "shot" : "shots"}`, c.grind ? `kværn ${c.grind}` : null].filter(Boolean).join(" · ") })),
+    el("span", { class: "last", text: relativeDay(c.last_at) }),
+    el("span", { class: "chev", "aria-hidden": "true", text: "›" })))));
+}
+
+async function showCoffee(name) {
+  setBar(name, { back: true });
+  render(el("p", { class: "empty", text: "Henter shots…" }));
+  const { shots } = await api(`shots?limit=100&coffee=${encodeURIComponent(name)}`);
+  state.back = coffeeHash(name);
+  const roaster = shots.map((s) => s.roaster).find(Boolean);
+  const best = shots.find((s) => s.starred);
+  const summary = [roaster, `${shots.length} ${shots.length === 1 ? "shot" : "shots"}`,
+    shots.length ? `siden ${shortDayFormat.format(new Date(shots[shots.length - 1].started_at))}` : null];
+  render(
+    el("div", { class: "greeting" }, el("h2", { text: name }), el("p", { class: "num", text: summary.filter(Boolean).join(" · ") })),
+    best ? [el("h2", { class: "day", text: "Bedste shot" }), el("div", { class: "list" }, card(best, { showCoffee: false }))] : null,
+    shots.length ? byDay(shots, { showCoffee: false }) : el("p", { class: "empty", text: "Ingen shots af den kaffe." }));
+}
+
 // ------------------------------------------------------------------ compare
 
 async function showCompare(ids) {
@@ -656,6 +809,8 @@ async function route() {
   try {
     let match;
     if ((match = /^shot-(\d+)$/.exec(hash))) await showShot(Number(match[1]));
+    else if (hash === "kaffer") await showCoffees();
+    else if ((match = /^kaffe-(.+)$/.exec(hash))) await showCoffee(decodeURIComponent(match[1]));
     else if ((match = /^compare-(\d+(?:-\d+){1,3})$/.exec(hash))) await showCompare(match[1].split("-").map(Number));
     else await showList();
   } catch (err) {
@@ -669,7 +824,9 @@ document.addEventListener("DOMContentLoaded", () => {
   $("compare-toggle").addEventListener("click", () => setComparing(!state.comparing));
   $("back").addEventListener("click", (event) => {
     event.preventDefault();
-    location.hash = "";
+    // Back to where the shot was opened from: the day list, the coffees or one coffee.
+    const here = location.hash;
+    location.hash = here.startsWith("#kaffe-") ? "#kaffer" : (state.back !== here ? state.back : "");
   });
   window.addEventListener("hashchange", route);
   setInterval(refreshList, REFRESH_MS);
