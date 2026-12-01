@@ -2,10 +2,14 @@
 //
 // LED: blue = looking for the scale, green = scale connected, purple = recording a shot,
 //      white flash = shot uploaded, red blink = no Wi-Fi.
+//      yellow = firmware update over Wi-Fi in progress.
 // Shots wait in LittleFS (/q) until the upload succeeds, so a Wi-Fi or server outage loses
 // nothing. Serial log at 115200 baud.
+// With OTA_PASSWORD in config.h the bridge takes firmware updates over the local network
+// (ArduinoOTA, `pio run -e atoms3-ota -t upload`), never while a shot is being recorded.
 
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <HTTPClient.h>
 #include <LittleFS.h>
 #include <NimBLEDevice.h>
@@ -26,7 +30,11 @@
 #define VERIFY_CHECKSUM 1
 #endif
 
-static const char* kFwVersion = "0.1.0";
+#ifndef OTA_HOSTNAME
+#define OTA_HOSTNAME "espresso-scale"
+#endif
+
+static const char* kFwVersion = "0.2.0";
 static const int kLedPin = 35;  // AtomS3 Lite RGB LED (WS2812)
 static const char* kQueueDir = "/q";
 static const size_t kMaxQueuedFiles = 50;
@@ -157,6 +165,12 @@ static String shotJson(const Shot& shot, int64_t startedAtMs) {
   s += ",\"ended_by_step\":" + String(shot.ended_by_step ? "true" : "false");
   s += "},\"scale\":{\"battery_pct\":" + String(lastReading.battery_pct);
   s += ",\"rssi\":" + String(scaleConnected && bleClient ? bleClient->getRssi() : 0);
+  // How the bridge itself was doing when the shot ended: logged by the server, not shown.
+  s += "},\"bridge\":{\"wifi_rssi\":" +
+       String(WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
+  s += ",\"wifi_channel\":" + String(WiFi.status() == WL_CONNECTED ? WiFi.channel() : 0);
+  s += ",\"uptime_s\":" + String(millis() / 1000);
+  s += ",\"free_heap\":" + String(ESP.getFreeHeap());
   s += "},\"samples\":{\"t_ms\":[";
   for (size_t i = 0; i < shot.samples.size(); ++i) {
     if (i) s += ',';
@@ -301,6 +315,53 @@ static void serviceUpload() {
   }
 }
 
+// ---------------------------------------------------------------- firmware updates (OTA)
+
+static bool otaRunning = false;
+
+static void setupOta() {
+#ifdef OTA_PASSWORD
+  ArduinoOTA.setHostname(OTA_HOSTNAME);  // also announced over mDNS as <hostname>.local
+  ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.setRebootOnSuccess(true);
+  ArduinoOTA.onStart([]() {
+    otaRunning = true;
+    Serial.println("[ota] update started");
+    // Free the radio for the transfer; the scale reconnects after the reboot.
+    NimBLEDevice::getScan()->stop();
+    if (bleClient && bleClient->isConnected()) bleClient->disconnect();
+    led(40, 30, 0);
+  });
+  ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
+    static unsigned lastPct = 101;
+    const unsigned pct = total ? done * 100 / total : 0;
+    if (pct / 10 != lastPct / 10) Serial.printf("[ota] %u %%\n", pct);
+    lastPct = pct;
+    led((millis() / 250) % 2 ? 40 : 0, (millis() / 250) % 2 ? 30 : 0, 0);
+  });
+  ArduinoOTA.onEnd([]() { Serial.println("[ota] done, rebooting"); });
+  ArduinoOTA.onError([](ota_error_t err) {
+    otaRunning = false;
+    Serial.printf("[ota] failed (error %u), keeping the running firmware\n", (unsigned)err);
+  });
+  ArduinoOTA.begin();  // starts once Wi-Fi is up; listens on the LAN only
+  Serial.printf("[ota] ready as %s.local\n", OTA_HOSTNAME);
+#endif
+}
+
+static void serviceOta() {
+#ifdef OTA_PASSWORD
+  static bool started = false;
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!started) {
+    setupOta();
+    started = true;
+  }
+  // Never start an update in the middle of a shot.
+  if (detector.state() != ShotDetector::State::Pouring || otaRunning) ArduinoOTA.handle();
+#endif
+}
+
 // ---------------------------------------------------------------- setup / loop
 
 void setup() {
@@ -314,6 +375,9 @@ void setup() {
   snprintf(id, sizeof(id), "atoms3-%02x%02x%02x", mac[3], mac[4], mac[5]);
   deviceId = id;
   Serial.printf("\nespresso-scale %s, %s\n", kFwVersion, id);
+#ifndef OTA_PASSWORD
+  Serial.println("[ota] off: no OTA_PASSWORD in config.h");
+#endif
 
   if (!LittleFS.begin(true)) Serial.println("[fs] LittleFS mount failed");
   LittleFS.mkdir(kQueueDir);
@@ -346,6 +410,11 @@ void setup() {
 }
 
 void loop() {
+  serviceOta();
+  if (otaRunning) {  // the transfer runs inside ArduinoOTA.handle(); nothing else meanwhile
+    delay(1);
+    return;
+  }
   processPackets();
   serviceBle();
   if (!scaleConnected && detector.state() == ShotDetector::State::Pouring) {

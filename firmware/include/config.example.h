@@ -11,3 +11,9 @@
 
 // POSIX TZ string for local time in logs. Uploads always use UTC epoch milliseconds.
 #define TZ_INFO "CET-1CEST,M3.5.0,M10.5.0/3"
+
+// Firmware updates over the local network (ArduinoOTA). Leave OTA_PASSWORD out to turn them off.
+// Make one with `openssl rand -hex 16`. scripts/ota_auth.py reads it from here for uploads.
+#define OTA_PASSWORD "change-me-too"
+// Optional: the name on the LAN (<name>.local). Default "espresso-scale".
+// #define OTA_HOSTNAME "espresso-scale"

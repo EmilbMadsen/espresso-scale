@@ -54,10 +54,31 @@ a scale shot when the scale's flow end is within −10…+20 s of the machine's 
 
 ```bash
 cd firmware
-cp include/config.example.h include/config.h   # Wi-Fi, API_URL, API_INGEST_TOKEN
+cp include/config.example.h include/config.h   # Wi-Fi, API_URL, API_INGEST_TOKEN, OTA_PASSWORD
 pio run -e atoms3 -t upload && pio device monitor
 test/host/run.sh                               # parser + detector tests on the Mac
 ```
+
+### Updates over Wi-Fi
+
+Once the bridge runs firmware with `OTA_PASSWORD` in `config.h` (flashed over USB once), later
+versions go over the local network, so it can stay in the cabinet:
+
+```bash
+cd firmware
+pio run -e atoms3-ota -t upload                # finds espresso-scale.local over mDNS
+pio run -e atoms3-ota -t upload --upload-port 192.168.1.50   # if mDNS doesn't resolve
+```
+
+`scripts/ota_auth.py` takes the password from `config.h`, so it never goes into
+`platformio.ini`. The bridge only listens on the LAN (ArduinoOTA on UDP 3232), refuses an update
+without the password, and won't start one while a shot is being recorded. The LED is yellow
+during the transfer, then the bridge reboots into the new firmware. A failed transfer keeps the
+running firmware. Firmware that boots but can't reach Wi-Fi can only be fixed over USB again.
+
+Each upload also carries the bridge's health: the scale's battery and BLE signal, and the
+bridge's Wi-Fi signal, channel, uptime and free heap. The server keeps it with the shot and logs
+it (`docker compose logs scale`); the web app doesn't show it.
 
 LED colours:
 
@@ -68,6 +89,7 @@ LED colours:
 | Purple | Recording a shot |
 | White flash | Shot uploaded |
 | Red blink | No Wi-Fi |
+| Yellow | Firmware update over Wi-Fi |
 
 The serial log prints the scale's RSSI, which tells you whether the device can stay in the
 network cabinet.

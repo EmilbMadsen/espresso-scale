@@ -47,7 +47,8 @@ class ShotUpload(BaseModel):
     fw: str | None = Field(default=None, max_length=32)
     started_at_ms: int
     detector: DetectorInfo = Field(default_factory=DetectorInfo)
-    scale: dict[str, Any] = Field(default_factory=dict)
+    scale: dict[str, Any] = Field(default_factory=dict)  # battery_pct, rssi (BLE, dBm)
+    bridge: dict[str, Any] = Field(default_factory=dict)  # wifi_rssi, uptime_s, free_heap, ...
     samples: Samples
 
     @model_validator(mode="after")
@@ -56,6 +57,28 @@ class ShotUpload(BaseModel):
         if not EARLIEST_SHOT_MS <= self.started_at_ms <= now_ms + 3600_000:
             raise ValueError("started_at_ms is not a plausible epoch time in ms")
         return self
+
+
+def health_summary(upload: ShotUpload) -> str:
+    """The bridge's health for the log: "battery 80 %, scale -61 dBm, Wi-Fi -55 dBm"."""
+
+    def number(source: dict[str, Any], key: str) -> int | None:
+        value = source.get(key)
+        # 0 means "not known" (not connected) in what the firmware sends.
+        if isinstance(value, bool) or not isinstance(value, int | float) or value == 0:
+            return None
+        return round(value)
+
+    parts = []
+    for label, value, suffix in (
+        ("battery", number(upload.scale, "battery_pct"), " %"),
+        ("scale", number(upload.scale, "rssi"), " dBm"),
+        ("Wi-Fi", number(upload.bridge, "wifi_rssi"), " dBm"),
+        ("up", number(upload.bridge, "uptime_s"), " s"),
+    ):
+        if value is not None:
+            parts.append(f"{label} {value}{suffix}")
+    return ", ".join(parts) or "no health data"
 
 
 @dataclass(frozen=True)
@@ -80,7 +103,11 @@ def store_upload(db: Database, upload: ShotUpload) -> Stored:
         "firmware": upload.fw,
         "samples_json": s.model_dump_json(),
         "device_json": json.dumps(
-            {"detector": upload.detector.model_dump(), "scale": upload.scale}
+            {
+                "detector": upload.detector.model_dump(),
+                "scale": upload.scale,
+                "bridge": upload.bridge,
+            }
         ),
         "ended_by_step": int(upload.detector.ended_by_step),
         **m.as_dict(),

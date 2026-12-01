@@ -68,3 +68,27 @@ def test_migrates_bean_and_grind_from_an_old_database(tmp_path: Path) -> None:
             (None, None, None, None),
         ]
         db.close()
+
+
+def test_bridge_health_is_stored_and_summarised(tmp_path: Path) -> None:
+    import json
+    import time
+
+    from test_app import shot_payload
+
+    from espresso_scale.ingest import ShotUpload, health_summary, store_upload
+
+    payload = shot_payload(int(time.time() * 1000) - 60_000)
+    payload["bridge"] = {"wifi_rssi": -55, "wifi_channel": 12, "uptime_s": 3600, "free_heap": 1}
+    upload = ShotUpload.model_validate(payload)
+    assert health_summary(upload) == "battery 80 %, scale -60 dBm, Wi-Fi -55 dBm, up 3600 s"
+
+    db = Database(tmp_path / "shots.db")
+    row = db.get(store_upload(db, upload).shot_id)
+    assert row is not None
+    assert json.loads(row["device_json"])["bridge"]["wifi_channel"] == 12
+
+    # An older bridge sends no "bridge", and 0 means unknown.
+    payload = shot_payload(int(time.time() * 1000) - 30_000)
+    payload["scale"] = {"battery_pct": 0, "rssi": 0}
+    assert health_summary(ShotUpload.model_validate(payload)) == "no health data"

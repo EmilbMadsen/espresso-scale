@@ -31,7 +31,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 
 from .db import Database
-from .ingest import MAX_BODY_BYTES, ShotUpload, store_upload
+from .ingest import MAX_BODY_BYTES, ShotUpload, health_summary, store_upload
 from .matching import LaMarzoccoFetcher, MachineFetcher, run_matching
 from .tools import build_server
 from .web import AccessVerifier, CloudflareAccess, LocalDevNoAuth, web_routes
@@ -150,7 +150,14 @@ def create_app(settings: Settings, fetch_machine_shots: MachineFetcher | None = 
             return JSONResponse({"error": "invalid shot", "details": details}, status_code=422)
         stored = store_upload(db, upload)
         if stored.created:
-            _LOGGER.info("shot %d: %.1f g from %s", stored.shot_id, stored.yield_g, upload.device)
+            _LOGGER.info(
+                "shot %d: %.1f g from %s %s (%s)",
+                stored.shot_id,
+                stored.yield_g,
+                upload.device,
+                upload.fw or "?",
+                health_summary(upload),
+            )
             task = asyncio.create_task(match_later())
             background.add(task)
             task.add_done_callback(background.discard)
